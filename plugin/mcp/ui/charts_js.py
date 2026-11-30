@@ -15,25 +15,29 @@ const h=Math.floor(m/60),rm=m%60;return h+" h"+(rm?" "+String(rm).padStart(2,"0"
 function fmtPct(n){const v=Number(n);return isFinite(v)?v.toFixed(1).replace(".",",")+" %":"0,0 %"}
 function fmtLatency(ms){if(ms===null||ms===undefined||ms==="")return"—";const v=Number(ms);return(!isFinite(v)||v<0)?"—":(v>=1e3?(v/1e3).toFixed(1).replace(".",",")+" s":Math.round(v)+" ms")}
 function fmtRelativeTime(raw,nowMs){
-if(!raw)return"à l'instant";const t=Date.parse(String(raw));if(!isFinite(t))return fmtDate(raw);
+if(!raw)return"—";const t=Date.parse(String(raw));if(!isFinite(t))return fmtDate(raw);
 const d=Math.max(0,Math.round(((typeof nowMs==="number"?nowMs:Date.now())-t)/1e3));
 return d<10?"à l'instant":(d<60?"il y a "+d+" s":(d<3600?"il y a "+Math.floor(d/60)+" min":"il y a "+Math.floor(d/3600)+" h"));
 }
+function fmtTimeHms(raw){const s=String(raw||""),m=s.match(/[T ](\d{2}:\d{2}:\d{2})/);return m?m[1]:fmtDate(raw)}
+function resolveWorkspaceKind(ws,k){return String(k||(/-(workshop|studio)$/.test(String(ws||"").toLowerCase())?"atelier":"code")).toLowerCase()}
+function _kvList(pairs){const kv=el("div","kv-grid");(Array.isArray(pairs)?pairs:[]).forEach(([k,v])=>{kv.appendChild(el("div","kv-k",k));kv.appendChild(el("div","mono",v))});return kv}
 function renderWorkspaceKindBadge(k){const a=String(k||"").toLowerCase()==="atelier";return makeBadge(a?"Atelier":"Code",a?"atelier":"code")}
 function renderStatusBadge(st){const m={active:["Actif","ok"],waiting:["En attente","warn"],error:["Erreur","error"],interrupted:["Interrompu","warn"]}[String(st||"done").toLowerCase()];return makeBadge(m?m[0]:"Terminé",m?m[1]:"")}
 function resolveAgentModel(ag){
 if(!ag||typeof ag!=="object")return"";
-const dir=ag.model?String(ag.model).trim():"";if(dir&&dir!=="unknown")return dir;
+const isU=(v)=>!v||String(v).trim().toLowerCase()==="unknown";
+const dir=ag.model?String(ag.model).trim():"";if(!isU(dir))return dir;
 if(ag.by_model&&typeof ag.by_model==="object"){
 let best="",bc=-1,bt=-1;
-Object.entries(ag.by_model).forEach(([n,i])=>{const c=Number((i&&i.calls)||0),t=Number((i&&i.input_tokens)||0)+Number((i&&i.output_tokens)||0);if(c>bc||(c===bc&&t>bt)){best=String(n);bc=c;bt=t}});
+Object.entries(ag.by_model).forEach(([n,i])=>{const k=String(n||"").trim();if(isU(k))return;const c=Number((i&&i.calls)||0),t=Number((i&&i.input_tokens)||0)+Number((i&&i.output_tokens)||0);if(c>bc||(c===bc&&t>bt)){best=k;bc=c;bt=t}});
 if(best)return best;
 }
-return dir;
+return"";
 }
 function shortModelName(raw){
 let s=String(raw||"").trim().replace(/^models\//,"").replace(/-20\d{6}$/,"");
-if(!s||s==="unknown")return"";
+if(!s||s.toLowerCase()==="unknown")return"";
 s=s.replace(/^claude-(sonnet|opus|haiku)-(\d+)[-.](\d+).*$/i,(_,f,a,b)=>(f[0].toUpperCase()+f.slice(1).toLowerCase()+" "+a+"."+b))
   .replace(/^gemini-(\d+(?:\.\d+)?)-([a-z0-9-]+?)(?:-preview)?$/i,(_,v,r)=>"G"+v+" "+r.replace(/-/g," "))
   .replace(/^claude-/i,"Claude ").replace(/-preview$/i,"");
@@ -81,7 +85,7 @@ const o=opts||{},rows=Array.isArray(workspaces)?workspaces.slice():[],w=el("div"
 if(!rows.length){w.appendChild(el("div","empty",o.emptyLabel||"Aucun dépôt détecté."));return w}
 const mV=(r)=>Number(r.useful_tokens||r.tokens||r.total_tokens||0),mx=Math.max(...rows.map(mV),1);
 rows.slice(0,o.limit||8).forEach((r)=>{
-const val=mV(r),pct=Math.max(val>0?4:0,Math.round((val/mx)*100)),kind=String(r.kind||r.workspace_kind||"code").toLowerCase(),row=el("div","ws-row"),hd=el("div","ws-row-head"),lt=el("div","ws-name-wrap");
+const val=mV(r),pct=Math.max(val>0?4:0,Math.round((val/mx)*100)),kind=resolveWorkspaceKind(r.workspace||r.project,r.kind||r.workspace_kind),row=el("div","ws-row"),hd=el("div","ws-row-head"),lt=el("div","ws-name-wrap");
 lt.appendChild(el("span","mono",String(r.workspace||r.project||"workspace")));lt.appendChild(renderWorkspaceKindBadge(kind));hd.appendChild(lt);
 const cnt=r.agents_count!=null?(r.agents_count+" agent(s)"):(r.sessions!=null?(r.sessions+(r.share_pct!=null?" sess.":" session(s)")):"");
 hd.appendChild(el("span","mono num",fmtTokens(val)+(r.share_pct!=null?" ("+fmtPct(r.share_pct)+")":"")+(cnt?" · "+cnt:"")));row.appendChild(hd);
@@ -160,9 +164,9 @@ const wrap=el("div","gantt-mini",null,{title:"Durée : "+fmtDuration(dur)}),tr=e
 b.style.left=l.toFixed(1)+"%";b.style.width=w.toFixed(1)+"%";tr.appendChild(b);wrap.appendChild(tr);wrap.appendChild(el("div","gantt-time",fmtDuration(dur)));return wrap;
 }
 function renderAgentTree(agents,opts){
-const o=opts||{},tree=buildAgentHierarchy(agents,o),wrap=el("div","tree-wrap");
+const o=opts||{},tree=o.tree||buildAgentHierarchy(agents,o),wrap=el("div","tree-wrap");
 if(!tree.roots.length){wrap.appendChild(el("div","empty",o.emptyLabel||"Aucun agent détecté."));return wrap}
-const flt=filterAgentHierarchy(tree,o.phaseFilter,o.searchQuery);
+const flt=o.filter||filterAgentHierarchy(tree,o.phaseFilter,o.searchQuery);
 if(!flt.keepKeys.size){wrap.appendChild(el("div","empty","Aucun agent ne correspond au filtre."));return wrap}
 const col=o.collapsedIds||{},isCol=(k)=>(col instanceof Set?col.has(k):Boolean(col[k])),selId=String(o.selectedId||""),selAct=o.selectAction||"select-live-agent",togAct=o.toggleAction||"toggle-live-tree";
 const countDesc=(n)=>n.children.reduce((s,c)=>(flt.keepKeys.has(c.key)?s+1+countDesc(c):s),0);
@@ -171,33 +175,34 @@ const ag=n.ag,err=Number(ag.error_count!=null?ag.error_count:(ag.error_steps||0)
 const st=String(ag.status||(ag.clean_termination===false?(err>0?"error":"interrupted"):"done")).toLowerCase();
 const isSel=selId===n.key||(ag.id&&selId===String(ag.id))||(ag.conversation_id&&selId===String(ag.conversation_id));
 const visKids=n.children.filter((c)=>flt.keepKeys.has(c.key)),collapsed=visKids.length>0&&isCol(n.key)&&!flt.hasFilter;
-const isDim=flt.hasFilter&&!flt.directMatch.has(n.key),branch=el("div",isRoot?"tree-root":"tree-branch");
-const row=el("div","tree-row status-"+st+" depth-"+Math.min(n.depth,4)+(isSel?" selected":"")+(isDim?" dimmed":""),null,{"data-action":selAct,"data-agent-id":n.key,role:"button",tabindex:"0"});
-if(typeof o.onSelect==="function")row.addEventListener("click",()=>o.onSelect(ag,n.key));
-const ind=el("div","tree-indent");
+const isDim=flt.hasFilter&&!flt.directMatch.has(n.key),branch=el("div",isRoot?"tree-root":"tree-branch"),item=el("div","tree-item");
 if(visKids.length){
 const tog=el("button","tree-toggle",collapsed?"▸":"▾",{type:"button","data-action":togAct,"data-agent-id":n.key,"aria-expanded":collapsed?"false":"true",title:collapsed?"Déplier les sous-agents":"Replier les sous-agents"});
 if(typeof o.onToggle==="function")tog.addEventListener("click",(ev)=>{if(ev&&ev.stopPropagation)ev.stopPropagation();o.onToggle(n.key)});
-ind.appendChild(tog);
+item.appendChild(tog);
 }
-const main=el("div","tree-main"),head=el("div","tree-head"),mod=resolveAgentModel(ag),hidCnt=collapsed?countDesc(n):0;
+const row=el("div","tree-row status-"+st+" depth-"+Math.min(n.depth,4)+(isSel?" selected":"")+(isDim?" dimmed":""),null,{"data-action":selAct,"data-agent-id":n.key,role:"button",tabindex:"0","aria-pressed":isSel?"true":"false"});
+if(typeof o.onSelect==="function"){
+row.addEventListener("click",()=>o.onSelect(ag,n.key));
+row.addEventListener("keydown",(ev)=>{if(ev&&(ev.key==="Enter"||ev.key===" "||ev.key==="Spacebar")){if(ev.preventDefault)ev.preventDefault();o.onSelect(ag,n.key)}});
+}
+const ind=el("div","tree-indent"),main=el("div","tree-main"),head=el("div","tree-head"),mod=resolveAgentModel(ag),hidCnt=collapsed?countDesc(n):0;
 head.appendChild(el("span","agent-role",String(ag.role||ag.name||ag.id||"Agent")));
 if(mod)head.appendChild(el("span","badge badge-model",shortModelName(mod),{title:mod}));
-head.appendChild(renderStatusBadge(st));
+if(st!=="done")head.appendChild(renderStatusBadge(st));
 const srcB=renderSourceBadge(ag.source||(n.depth===0?"root":""));if(srcB)head.appendChild(srcB);
-if(ag.phase)head.appendChild(makeBadge(String(ag.phase),""));
-head.appendChild(renderWorkspaceKindBadge(ag.workspace_kind||(/-(workshop|studio)$/.test(String(ag.workspace||"").toLowerCase())?"atelier":"code")));
 if(hidCnt>0)head.appendChild(el("span","badge tree-count","+"+hidCnt,{title:hidCnt+" sous-agent(s) replié(s)"}));
 if(err>0)head.appendChild(makeBadge(err+" err","error"));
 main.appendChild(head);
 const meta=el("div","tree-meta"),useful=Number(ag.useful_tokens||0)||((Number(ag.input_tokens)||0)+(Number(ag.output_tokens)||0));
+if(ag.phase)meta.appendChild(el("span","mono",String(ag.phase)));
 if(ag.workspace)meta.appendChild(el("span","mono",String(ag.workspace)));
 if(useful>0)meta.appendChild(el("span","mono num",fmtTokens(useful)+" ut."));
 const ctx=Number(ag.context_tokens||ag.max_context_tokens||0);if(ctx>0)meta.appendChild(el("span","mono num","Ctx "+fmtTokens(ctx)));
 meta.appendChild(el("span","mono num",fmtInt(ag.llm_calls||0)+" LLM · "+fmtInt(resolveAgentToolCalls(ag))+" out."));
 if(ag.task_title)meta.appendChild(el("span","preview-text",String(ag.task_title)));
 main.appendChild(meta);ind.appendChild(main);row.appendChild(ind);row.appendChild(renderTimelineBar({...ag,startMs:n.startMs,endMs:n.endMs},tree));
-branch.appendChild(row);
+item.appendChild(row);branch.appendChild(item);
 if(visKids.length&&!collapsed){const kw=el("div","tree-children");visKids.forEach((c)=>kw.appendChild(addN(c,false)));branch.appendChild(kw)}
 return branch;
 };

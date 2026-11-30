@@ -3,14 +3,36 @@
 from __future__ import annotations
 
 APP_JS = r"""
-const PROTOCOL_VERSION="2026-01-26",LIVE_POLL_MS=2000;
-const state={hostCaps:{},hostCtx:{},layoutMode:"wide",overview:null,live:null,workflow:null,metrics:null,architect:null,moduleCache:{},moduleLoading:{},activeTab:"live",selectedWs:"",selectedAtelier:"",livePhaseFilter:"",liveSearchQ:"",liveUi:{paused:false,selectedSessionId:"",selectedAgentId:"",collapsedAgents:{},eventsOpen:false,breakdownOpen:false,actionInFlight:false,lastUpdatedAt:""},metricsProject:"",metricsQ:"",metricsLimit:100,metricsAxis:"agent",metricsSub:"overview",metricsFilter:"recorded",metricsSort:"date",metricsActionInFlight:false,compareOpen:false,compareA:"",compareB:"",auditCompareA:"",auditCompareB:"",architectSub:"projects",sessionTarget:"",sessionDetail:null,sessionDetailLoading:false,sessionDetailSub:"summary",sessionEditOpen:false,sessionDeleteConfirm:false,pendingDeleteTarget:"",auditTarget:"",auditData:null,auditLoading:false,slideOver:null,toast:null,loading:true,hasToolResult:false,inflight:{},reqSeq:{}};
-let rpcId=1,fallbackTimer=null,livePollTimer=null,freshnessTimer=null,metricsSearchTimer=null,toastTimer=null,lastTabsKey="";
+const PROTOCOL_VERSION="2026-01-26",LIVE_POLL_MS=2000,RPC_TIMEOUT_MS=15000;
+const state={hostCaps:{},hostCtx:{},layoutMode:"wide",overview:null,live:null,metrics:null,architect:null,moduleCache:{},moduleLoading:{},activeTab:"live",selectedWs:"",selectedAtelier:"",livePhaseFilter:"",liveSearchQ:"",liveUi:{paused:false,selectedSessionId:"",selectedAgentId:"",collapsedAgents:{},breakdownOpen:false,eventFilter:"",actionInFlight:false,lastUpdatedAt:""},metricsProject:"",metricsQ:"",metricsLimit:100,metricsAxis:"agent",metricsSub:"overview",metricsFilter:"recorded",metricsSort:"date",metricsActionInFlight:false,compareOpen:false,compareA:"",compareB:"",auditCompareA:"",auditCompareB:"",architectSub:"projects",sessionTarget:"",sessionDetail:null,sessionDetailLoading:false,sessionDetailSub:"summary",sessionEditOpen:false,sessionDeleteConfirm:false,pendingDeleteTarget:"",auditTarget:"",auditData:null,auditLoading:false,slideOver:null,toast:null,loading:true,hasToolResult:false,inflight:{},reqSeq:{}};
+let rpcId=1,fallbackTimer=null,livePollTimer=null,freshnessTimer=null,metricsSearchTimer=null,toastTimer=null,lastTabsKey="",resizeObs=null,colorMedia=null,colorMediaHandler=null,slideOverOpener=null,busyCount=0;
 const pendingRpc=new Map(),byId=(id)=>document.getElementById(id),attr=(n,k)=>(n&&n.getAttribute&&n.getAttribute(k))||"";
+const escCss=(v)=>(typeof CSS!=="undefined"&&typeof CSS.escape==="function")?CSS.escape(String(v)):String(v).replace(/["\\]/g,"\\$&");
 const postToHost=(p)=>window.parent.postMessage(p,"*"),sendNotification=(m,p)=>postToHost({jsonrpc:"2.0",method:m,params:p||{}});
-const sendRequest=(m,p)=>new Promise((resolve,reject)=>{const id=rpcId++;pendingRpc.set(id,{resolve,reject});postToHost({jsonrpc:"2.0",id,method:m,params:p||{}})});
+const sendRequest=(m,p,ms)=>new Promise((resolve,reject)=>{
+const id=rpcId++,to=Math.max(100,Number(ms)||RPC_TIMEOUT_MS);
+const timer=setTimeout(()=>{if(pendingRpc.has(id)){pendingRpc.delete(id);reject(new Error("Délai dépassé ("+m+")"))}},to);
+pendingRpc.set(id,{resolve,reject,timer});
+postToHost({jsonrpc:"2.0",id,method:m,params:p||{}});
+});
 const callServerTool=(name,args)=>sendRequest("tools/call",{name,arguments:args||{}});
 
+function cleanupResources(){
+[fallbackTimer,metricsSearchTimer,toastTimer].forEach((t)=>{if(t)clearTimeout(t)});
+[livePollTimer,freshnessTimer].forEach((t)=>{if(t)clearInterval(t)});
+fallbackTimer=null;livePollTimer=null;freshnessTimer=null;metricsSearchTimer=null;toastTimer=null;
+pendingRpc.forEach((e)=>{if(e&&e.timer)clearTimeout(e.timer);if(e&&typeof e.reject==="function")e.reject(new Error("Ressource démontée"))});
+pendingRpc.clear();
+if(resizeObs&&typeof resizeObs.disconnect==="function"){resizeObs.disconnect();resizeObs=null}
+if(colorMedia&&colorMediaHandler){if(colorMedia.removeEventListener)colorMedia.removeEventListener("change",colorMediaHandler);else if(colorMedia.removeListener)colorMedia.removeListener(colorMediaHandler);colorMediaHandler=null}
+state.inflight={};busyCount=0;
+}
+function syncBusyUi(){
+const busy=busyCount>0,rb=byId("g-refresh-btn"),main=byId("g-content");
+if(rb){rb.disabled=busy;rb.setAttribute("aria-busy",busy?"true":"false");rb.textContent=busy?"Chargement…":"Rafraîchir"}
+if(main)main.setAttribute("aria-busy",busy?"true":"false");
+[["g-live-session","live"],["g-metrics-project","metrics"],["g-arch-ws","architect"]].forEach(([id,ch])=>{const n=byId(id);if(n)n.setAttribute("aria-busy",state.inflight[ch]?"true":"false")});
+}
 function updateLayoutMode(){
 const ctx=state.hostCtx||{},dm=String(ctx.displayMode||"").toLowerCase(),root=byId("root");
 const w=(ctx.containerDimensions&&Number(ctx.containerDimensions.width))||(root&&root.clientWidth)||window.innerWidth||0;
@@ -20,24 +42,35 @@ state.layoutMode=mode;document.documentElement.dataset.layout=mode;if(root)root.
 function captureFocusAndScroll(){
 const act=document.activeElement,sc={},insp=byId("g-live-inspector"),evBox=insp&&insp.querySelector?insp.querySelector(".inspector-events"):null;
 if(evBox)sc["g-live-inspector"]=evBox.scrollTop||0;
-return{scrollX:window.scrollX||0,scrollY:window.scrollY||0,scrollers:sc,id:(act&&act.id)||"",action:attr(act,"data-action"),target:attr(act,"data-target"),tab:attr(act,"data-tab"),selStart:(act&&typeof act.selectionStart==="number")?act.selectionStart:null,selEnd:(act&&typeof act.selectionEnd==="number")?act.selectionEnd:null};
+return{scrollX:window.scrollX||0,scrollY:window.scrollY||0,scrollers:sc,id:(act&&act.id)||"",action:attr(act,"data-action"),target:attr(act,"data-target"),tab:attr(act,"data-tab"),agentId:attr(act,"data-agent-id"),phase:attr(act,"data-phase"),evKind:attr(act,"data-ev-kind"),selStart:(act&&typeof act.selectionStart==="number")?act.selectionStart:null,selEnd:(act&&typeof act.selectionEnd==="number")?act.selectionEnd:null};
 }
 function restoreFocusAndScroll(snap){
 if(!snap)return;
 if(snap.scrollers&&snap.scrollers["g-live-inspector"]!=null){const i=byId("g-live-inspector"),b=i&&i.querySelector?i.querySelector(".inspector-events"):null;if(b)b.scrollTop=snap.scrollers["g-live-inspector"]}
 let t=snap.id?byId(snap.id):null;
-if(!t&&snap.action){let s='[data-action="'+snap.action+'"]';if(snap.target)s+='[data-target="'+snap.target+'"]';if(snap.tab)s+='[data-tab="'+snap.tab+'"]';t=document.querySelector(s)}
-if(t&&typeof t.focus==="function"){try{t.focus({preventScroll:true})}catch(_){t.focus()}if(snap.selStart!==null&&typeof t.setSelectionRange==="function"){try{t.setSelectionRange(snap.selStart,snap.selEnd!==null?snap.selEnd:snap.selStart)}catch(_){}}}
+if(!t&&snap.action){
+let s='[data-action="'+escCss(snap.action)+'"]';
+if(snap.target)s+='[data-target="'+escCss(snap.target)+'"]';
+if(snap.tab)s+='[data-tab="'+escCss(snap.tab)+'"]';
+if(snap.agentId)s+='[data-agent-id="'+escCss(snap.agentId)+'"]';
+if(snap.phase)s+='[data-phase="'+escCss(snap.phase)+'"]';
+if(snap.evKind!==undefined&&snap.evKind!=="")s+='[data-ev-kind="'+escCss(snap.evKind)+'"]';
+if(document.querySelector)try{t=document.querySelector(s)}catch(_){t=null}
+}
+if(t&&t!==document.activeElement&&typeof t.focus==="function"){try{t.focus({preventScroll:true})}catch(_){t.focus()}if(snap.selStart!==null&&typeof t.setSelectionRange==="function"){try{t.setSelectionRange(snap.selStart,snap.selEnd!==null?snap.selEnd:snap.selStart)}catch(_){}}}
 if(typeof window.scrollTo==="function")window.scrollTo(snap.scrollX,snap.scrollY);
 }
 function renderToast(){
 const slot=byId("g-toast-slot");if(!slot)return;clearNode(slot);if(!state.toast)return;
 const t=el("div","toast"+(state.toast.isError?" error":""));t.appendChild(el("span",null,state.toast.msg));
-t.appendChild(el("button","btn btn-sm","OK",{type:"button","data-action":"close-toast"}));slot.appendChild(t);
+const btns=el("div","actions-row");
+if(typeof state.toast.retry==="function")btns.appendChild(el("button","btn btn-sm btn-primary","Réessayer",{type:"button","data-action":"retry-toast"}));
+btns.appendChild(el("button","btn btn-sm","OK",{type:"button","data-action":"close-toast"}));
+t.appendChild(btns);slot.appendChild(t);
 }
-function showToast(msg,isError){
+function showToast(msg,isError,opts){
 if(toastTimer){clearTimeout(toastTimer);toastTimer=null}
-state.toast={msg:String(msg||""),isError:Boolean(isError)};renderToast();
+state.toast={msg:String(msg||""),isError:Boolean(isError),retry:(opts&&typeof opts.retry==="function")?opts.retry:null};renderToast();
 if(!isError)toastTimer=setTimeout(()=>{state.toast=null;toastTimer=null;renderToast()},3500);
 }
 function applyHostContext(ctx){
@@ -74,7 +107,6 @@ function hydrateInitialPayload(sc){
 if(!sc||typeof sc!=="object")return;
 if(sc.overview&&typeof sc.overview==="object")state.overview=sc.overview;else if(sc.doctor&&sc.tabs)state.overview=sc;
 if(sc.live&&typeof sc.live==="object"){state.live=sc.live;state.liveUi.lastUpdatedAt=new Date().toISOString()}
-if(sc.workflow&&typeof sc.workflow==="object")state.workflow=sc.workflow;
 if(sc.metrics&&typeof sc.metrics==="object")state.metrics=sc.metrics;
 if(sc.architect&&typeof sc.architect==="object")state.architect=sc.architect;
 if(typeof sc.initial_project==="string")state.metricsProject=sc.initial_project;
@@ -93,13 +125,28 @@ if(state.activeTab==="metrics"&&state.sessionTarget&&!state.sessionDetail&&state
 async function runChannel(ch,silent,fn){
 if(!state.hostCaps.serverTools||(silent&&state.inflight[ch]))return;
 const seq=(state.reqSeq[ch]||0)+1;state.reqSeq[ch]=seq;state.inflight[ch]=true;
-try{return await fn(seq)}finally{if(state.reqSeq[ch]===seq)state.inflight[ch]=false}
+if(!silent)busyCount++;
+syncBusyUi();
+try{return await fn(seq)}finally{
+if(state.reqSeq[ch]===seq)state.inflight[ch]=false;
+if(!silent)busyCount=Math.max(0,busyCount-1);
+syncBusyUi();
+}
 }
 const isStale=(ch,seq)=>state.reqSeq[ch]!==seq;
 function loadChannelState(ch,tool,args,silent,errLbl,onSc){
 return runChannel(ch,silent,async(seq)=>{
-try{const sc=extractStructured(await callServerTool(tool,args));if(!isStale(ch,seq)&&sc&&sc.changed!==false&&!sc.unchanged)onSc(sc)}
-catch(err){if(!silent)showToast(errLbl+" : "+err.message,true)}finally{if(ch==="overview")state.loading=false}
+const retry=()=>loadChannelState(ch,tool,args,false,errLbl,onSc);
+try{
+const res=await callServerTool(tool,args);if(isStale(ch,seq))return;
+const sc=extractStructured(res);
+if(res&&res.isError){
+const txt=(sc&&(sc.error||sc.message))||(res.content&&res.content[0]&&res.content[0].text)||"Erreur serveur";
+if(!silent)showToast(errLbl+" : "+txt,true,{retry});
+return;
+}
+if(sc&&sc.changed!==false&&!sc.unchanged)onSc(sc);
+}catch(err){if(!silent)showToast(errLbl+" : "+err.message,true,{retry})}finally{if(ch==="overview")state.loading=false}
 });
 }
 const loadOverview=(s)=>loadChannelState("overview","gravity_get_overview",{since_signature:s&&state.overview?(state.overview.signature||""):""},s,"Erreur Système",(sc)=>{state.overview=sc;render()});
@@ -114,7 +161,7 @@ try{
 const res=await callServerTool("gravity_get_module_info",{module_id:mid});if(isStale(ch,seq))return;
 const sc=extractStructured(res);
 if(sc)state.moduleCache[mid]=sc;else if(res&&res.isError)state.moduleCache[mid]={found:false,module_id:mid,error:(res.content&&res.content[0]&&res.content[0].text)||"Module introuvable"};
-}catch(err){showToast("Erreur module : "+err.message,true)}finally{state.moduleLoading[mid]=false;if(getActiveTabObj().module_id===mid)renderActiveView()}
+}catch(err){showToast("Erreur module : "+err.message,true,{retry:()=>loadModuleInfo(mid,true)})}finally{state.moduleLoading[mid]=false;if(getActiveTabObj().module_id===mid)renderActiveView()}
 });
 }
 function openSubResource(ch,tool,args,loadKey,errLbl,onOk){
@@ -133,7 +180,7 @@ if(!target)return;state.sessionTarget=target;state.sessionDetail=null;state.sess
 return openSubResource("detail","gravity_get_session_detail",{target},"sessionDetailLoading","Détail session",(sc)=>{state.sessionDetail=sc});
 }
 function openAuditReader(auditId){
-if(!auditId)return;state.auditTarget=auditId;
+if(!auditId)return;state.auditTarget=auditId;state.auditData=null;
 return openSubResource("audit","gravity_read_audit",{path:auditId},"auditLoading","Lecture audit",(sc)=>{state.auditData=sc});
 }
 function _clearSel(){state.sessionTarget="";state.sessionDetail=null;state.sessionEditOpen=false;state.sessionDeleteConfirm=false;state.pendingDeleteTarget="";state.slideOver=null}
@@ -184,29 +231,60 @@ function ensureShell(root){
 if(byId("g-content"))return;clearNode(root);
 const hd=el("header","shell-head",null,{id:"g-shell-head"}),tb=el("div","topbar"),br=el("div","brand");
 br.appendChild(el("span","brand-dot ok",null,{id:"g-brand-dot"}));br.appendChild(el("span","brand-title","Gravity"));br.appendChild(el("span","brand-sub mono","Initialisation...",{id:"g-brand-sub"}));
-tb.appendChild(br);tb.appendChild(el("nav","tabs nav-main",null,{id:"g-nav-main",role:"tablist"}));tb.appendChild(el("div","nav-sys",null,{id:"g-nav-sys"}));
-hd.appendChild(tb);root.appendChild(hd);root.appendChild(el("div",null,null,{id:"g-toast-slot"}));root.appendChild(el("main",null,null,{id:"g-content"}));root.appendChild(el("div",null,null,{id:"g-slideover"}));
-if(typeof ResizeObserver==="function")try{new ResizeObserver(updateLayoutMode).observe(root)}catch(_){}
+tb.appendChild(br);
+const navBox=el("div","nav-box",null,{id:"g-tablist",role:"tablist","aria-label":"Navigation Gravity"});
+navBox.appendChild(el("nav","tabs nav-main",null,{id:"g-nav-main"}));
+tb.appendChild(navBox);tb.appendChild(el("div","nav-sys",null,{id:"g-nav-sys"}));
+hd.appendChild(tb);root.appendChild(hd);
+root.appendChild(el("div",null,null,{id:"g-toast-slot",role:"status","aria-live":"polite","aria-atomic":"true"}));
+root.appendChild(el("main",null,null,{id:"g-content",role:"tabpanel"}));
+root.appendChild(el("div",null,null,{id:"g-slideover"}));
+if(typeof ResizeObserver==="function")try{if(resizeObs)resizeObs.disconnect();resizeObs=new ResizeObserver(updateLayoutMode);resizeObs.observe(root)}catch(_){}
 }
 function renderHeader(){
 const ov=state.overview,doc=(ov&&ov.doctor)||{},tabs=(ov&&ov.tabs)||[{id:"live",kind:"live",label:"Session"}];
 const dot=byId("g-brand-dot");if(dot)dot.className="brand-dot "+String(doc.status||"ok");
 const sub=byId("g-brand-sub");if(sub)sub.textContent=ov?((ov.gravity_home||"~/.gemini/gravity")+" · "+(doc.module_count||0)+" mod."):"Initialisation...";
-const nm=byId("g-nav-main"),ns=byId("g-nav-sys");if(!nm||!ns)return;
+const nb=byId("g-tablist"),nm=byId("g-nav-main"),ns=byId("g-nav-sys");if(!nm||!ns)return;
 const tk=tabs.map((t)=>t.id+":"+(t.label||"")).join("|");
 if(tk!==lastTabsKey){
-lastTabsKey=tk;clearNode(nm);clearNode(ns);let sys=null;
-tabs.forEach((t)=>{if(t.id==="overview"||t.kind==="core"){sys=t;return}nm.appendChild(el("button","tab-btn",t.label||t.id,{type:"button",role:"tab","aria-selected":"false","data-action":"select-tab","data-tab":t.id}))});
-if(sys)ns.appendChild(el("button","tab-btn tab-sys",sys.label||"Système",{type:"button",role:"tab","aria-selected":"false","data-action":"select-tab","data-tab":sys.id}));
-ns.appendChild(el("button","btn btn-sm","Rafraîchir",{type:"button","data-action":"refresh"}));
+lastTabsKey=tk;clearNode(nm);clearNode(ns);
+if(nb){const oldSys=byId("g-tab-overview");if(oldSys&&oldSys.parentNode===nb)nb.removeChild(oldSys)}
+let sys=null;
+tabs.forEach((t)=>{
+if(t.id==="overview"||t.kind==="core"){sys=t;return}
+nm.appendChild(el("button","tab-btn",t.label||t.id,{id:"g-tab-"+t.id,type:"button",role:"tab","aria-selected":"false","aria-controls":"g-content",tabindex:"-1","data-action":"select-tab","data-tab":t.id}));
+});
+if(sys)(nb||ns).appendChild(el("button","tab-btn tab-sys",sys.label||"Système",{id:"g-tab-"+sys.id,type:"button",role:"tab","aria-selected":"false","aria-controls":"g-content",tabindex:"-1","data-action":"select-tab","data-tab":sys.id}));
+ns.appendChild(el("button","btn btn-sm","Rafraîchir",{id:"g-refresh-btn",type:"button","data-action":"refresh"}));
 }
-document.querySelectorAll('[data-action="select-tab"]').forEach((b)=>{const a=attr(b,"data-tab")===state.activeTab;b.setAttribute("aria-selected",a?"true":"false");b.className="tab-btn"+(b.classList&&b.classList.contains("tab-sys")?" tab-sys":"")+(a?" active":"")});
+document.querySelectorAll('[data-action="select-tab"]').forEach((b)=>{
+const a=attr(b,"data-tab")===state.activeTab;
+b.setAttribute("aria-selected",a?"true":"false");b.setAttribute("tabindex",a?"0":"-1");
+b.className="tab-btn"+(b.classList&&b.classList.contains("tab-sys")?" tab-sys":"")+(a?" active":"");
+});
+const main=byId("g-content");if(main)main.setAttribute("aria-labelledby","g-tab-"+state.activeTab);
+syncBusyUi();
 }
+const _getFocusables=(root)=>{
+if(!root||!root.querySelectorAll)return[];
+return Array.from(root.querySelectorAll('button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'));
+};
 function renderSlideOver(){
-const slot=byId("g-slideover");if(!slot)return;clearNode(slot);if(!state.slideOver)return;
-const bd=el("div","slide-over-backdrop",null,{"data-action":"close-slideover"}),p=el("aside","slide-over",null,{role:"dialog","aria-modal":"true"}),h=el("div","panel-head");
-h.appendChild(el("div","panel-title",String(state.slideOver.title||"Détail")));h.appendChild(el("button","btn btn-sm","Fermer",{type:"button","data-action":"close-slideover"}));
+const slot=byId("g-slideover");if(!slot)return;
+const wasOpen=Boolean(slot.firstChild);
+if(!state.slideOver){
+clearNode(slot);
+if(wasOpen&&slideOverOpener&&typeof slideOverOpener.focus==="function"){try{slideOverOpener.focus({preventScroll:true})}catch(_){slideOverOpener.focus()}}
+slideOverOpener=null;return;
+}
+if(!wasOpen)slideOverOpener=document.activeElement||null;
+clearNode(slot);
+const bd=el("div","slide-over-backdrop",null,{"data-action":"close-slideover"}),p=el("aside","slide-over",null,{role:"dialog","aria-modal":"true","aria-labelledby":"g-slideover-title",tabindex:"-1"}),h=el("div","panel-head");
+h.appendChild(el("div","panel-title",String(state.slideOver.title||"Détail"),{id:"g-slideover-title"}));
+h.appendChild(el("button","btn btn-sm","Fermer",{type:"button","data-action":"close-slideover"}));
 p.appendChild(h);if(typeof state.slideOver.render==="function")state.slideOver.render(p);bd.appendChild(p);slot.appendChild(bd);
+if(!wasOpen){const fcs=_getFocusables(p),tgt=fcs[0]||p;if(tgt&&typeof tgt.focus==="function"){try{tgt.focus({preventScroll:true})}catch(_){tgt.focus()}}}
 }
 function renderActiveView(fromPoll){
 const main=byId("g-content");if(!main)return;
@@ -214,10 +292,9 @@ const t=getActiveTabObj();
 if((t.kind==="live"||t.kind==="workflow")&&typeof renderLiveView==="function"&&!(state.loading&&!state.overview)){
 const tb=byId("g-live-toolbar"),bd=byId("g-live-body");
 if(tb&&bd&&main.firstChild===tb){
-const insp=byId("g-live-inspector"),evBox=insp&&insp.querySelector?insp.querySelector(".inspector-events"):null,evTop=evBox?evBox.scrollTop:0;
+const snap=captureFocusAndScroll();
 renderLiveView(main,state.live,Object.assign({},state.liveUi,{phaseFilter:state.livePhaseFilter,searchQuery:state.liveSearchQ}),{isPoll:Boolean(fromPoll)});
-const insp2=byId("g-live-inspector"),evBox2=insp2&&insp2.querySelector?insp2.querySelector(".inspector-events"):null;
-if(evBox2&&evTop>0)evBox2.scrollTop=evTop;
+restoreFocusAndScroll(snap);
 return;
 }
 }
@@ -233,29 +310,20 @@ else renderOverviewView(main);
 restoreFocusAndScroll(snap);
 }
 function render(){const r=byId("root");if(!r)return;updateLayoutMode();ensureShell(r);renderHeader();renderToast();renderActiveView();renderSlideOver()}
-document.addEventListener("toggle",(ev)=>{if(!ev.target)return;if(ev.target.id==="g-live-activity")state.liveUi.eventsOpen=Boolean(ev.target.open);else if(ev.target.id==="g-live-breakdown")state.liveUi.breakdownOpen=Boolean(ev.target.open)},true);
+document.addEventListener("toggle",(ev)=>{if(ev&&ev.target&&ev.target.id==="g-live-breakdown")state.liveUi.breakdownOpen=Boolean(ev.target.open)},true);
 document.addEventListener("submit",(ev)=>{const f=ev.target;if(!f||f.id!=="g-session-edit-form")return;ev.preventDefault();const v=(id)=>{const n=byId(id);return n?n.value:""};dispatchMetricsCliAction({action:"update-meta",target:attr(f,"data-target")||state.sessionTarget,label:v("g-edit-label"),project:v("g-edit-project"),note:v("g-edit-note")})});
-document.addEventListener("keydown",(ev)=>{
-if(ev.key==="/"){
-const ae=document.activeElement,tag=ae&&ae.tagName;
-if(tag==="INPUT"||tag==="TEXTAREA"||tag==="SELECT")return;
-const inp=byId("g-live-q")||byId("g-metrics-q")||(document.querySelector&&document.querySelector("[data-global-search]"));
-if(inp&&typeof inp.focus==="function"){if(ev.preventDefault)ev.preventDefault();inp.focus()}
-return;
-}
-if(ev.key!=="Escape")return;
-if(state.slideOver){state.slideOver=null;renderSlideOver()}else if(state.auditTarget){state.auditTarget="";state.auditData=null;renderMetricsBodyOrFull()}else if(state.sessionTarget){state.sessionTarget="";state.sessionDetail=null;renderMetricsBodyOrFull()}
-});
 const CLICK_HANDLERS={
 "select-tab":(t)=>{state.activeTab=attr(t,"data-tab")||"live";ensureActiveTabLoaded(false);render()},
 "refresh":refreshCurrentTab,
 "close-toast":()=>{state.toast=null;renderToast()},
+"retry-toast":()=>{const fn=state.toast&&state.toast.retry;state.toast=null;renderToast();if(typeof fn==="function")fn()},
 "close-slideover":(t,ev)=>{if(!(t.classList&&t.classList.contains("slide-over-backdrop")&&ev&&ev.target!==t)){state.slideOver=null;renderSlideOver()}},
 "nav-projects":()=>navigateTo("architect"),
 "nav-history":(t)=>{const p=attr(t,"data-project");navigateTo("metrics",p?{metricsProject:p,metricsSub:"sessions"}:{})},
 "toggle-live-pause":()=>{state.liveUi.paused=!state.liveUi.paused;renderActiveView()},
 "select-live-agent":(t)=>{state.liveUi.selectedAgentId=attr(t,"data-agent-id");renderActiveView()},
 "live-clear-agent":()=>{state.liveUi.selectedAgentId="__all__";renderActiveView()},
+"filter-live-events":(t)=>{state.liveUi.eventFilter=attr(t,"data-ev-kind")||"";renderActiveView()},
 "toggle-live-tree":(t)=>{const aid=attr(t,"data-agent-id");if(aid){state.liveUi.collapsedAgents[aid]=!state.liveUi.collapsedAgents[aid];renderActiveView()}},
 "toggle-live-all":(t)=>{const ids=attr(t,"data-ids").split(",").filter(Boolean),anyCol=Object.values(state.liveUi.collapsedAgents||{}).some(Boolean);state.liveUi.collapsedAgents={};if(!anyCol)ids.forEach((id)=>{state.liveUi.collapsedAgents[id]=true});renderActiveView()},
 "filter-live-phase":(t)=>{const p=attr(t,"data-phase");state.livePhaseFilter=(state.livePhaseFilter===p?"":p);renderActiveView()},
@@ -282,6 +350,43 @@ const CLICK_HANDLERS={
 "architect-sub":(t)=>{state.architectSub=attr(t,"data-sub")||"projects";renderActiveView()}
 };
 document.addEventListener("click",(ev)=>{const t=ev.target&&ev.target.closest?ev.target.closest("[data-action]"):null;if(t){const fn=CLICK_HANDLERS[attr(t,"data-action")];if(fn)fn(t,ev)}});
+document.addEventListener("keydown",(ev)=>{
+const tgt=ev.target,ae=document.activeElement,tag=ae&&ae.tagName;
+if(ev.key==="/"){
+if(ev.ctrlKey||ev.metaKey||ev.altKey)return;
+if(tag==="INPUT"||tag==="TEXTAREA"||tag==="SELECT"||(ae&&ae.isContentEditable))return;
+const inp=byId("g-live-q")||byId("g-metrics-q")||(document.querySelector&&document.querySelector("[data-global-search]"));
+if(inp&&typeof inp.focus==="function"){if(ev.preventDefault)ev.preventDefault();inp.focus()}
+return;
+}
+if(ev.key==="Tab"&&state.slideOver){
+const slot=byId("g-slideover"),dlg=slot&&slot.querySelector?slot.querySelector(".slide-over"):null;
+if(dlg){
+const fcs=_getFocusables(dlg);
+if(!fcs.length){if(ev.preventDefault)ev.preventDefault();if(dlg.focus)dlg.focus();return}
+const first=fcs[0],last=fcs[fcs.length-1],inside=dlg.contains?dlg.contains(ae):false;
+if(ev.shiftKey&&(ae===first||!inside)){if(ev.preventDefault)ev.preventDefault();last.focus()}
+else if(!ev.shiftKey&&(ae===last||!inside)){if(ev.preventDefault)ev.preventDefault();first.focus()}
+}
+return;
+}
+const tabEl=(tgt&&attr(tgt,"data-action")==="select-tab")?tgt:(ae&&attr(ae,"data-action")==="select-tab"?ae:null);
+if(tabEl&&(ev.key==="ArrowRight"||ev.key==="ArrowLeft"||ev.key==="Home"||ev.key==="End")){
+const all=Array.from(document.querySelectorAll?document.querySelectorAll('[data-action="select-tab"]'):[]),i=all.indexOf(tabEl);
+if(i>=0&&all.length){
+if(ev.preventDefault)ev.preventDefault();
+const ni=ev.key==="Home"?0:(ev.key==="End"?all.length-1:(ev.key==="ArrowRight"?(i+1)%all.length:(i-1+all.length)%all.length));
+const nx=all[ni];if(nx){CLICK_HANDLERS["select-tab"](nx);if(nx.focus)nx.focus()}
+}
+return;
+}
+if((ev.key==="Enter"||ev.key===" "||ev.key==="Spacebar")&&tgt&&tgt.tagName!=="BUTTON"&&tgt.tagName!=="A"&&tgt.tagName!=="INPUT"&&tgt.tagName!=="SELECT"&&tgt.tagName!=="TEXTAREA"){
+const act=attr(tgt,"data-action"),fn=act?CLICK_HANDLERS[act]:null;
+if(fn){if(ev.key!=="Enter"&&ev.preventDefault)ev.preventDefault();fn(tgt,ev);return}
+}
+if(ev.key!=="Escape")return;
+if(state.slideOver){state.slideOver=null;renderSlideOver()}else if(state.auditTarget){state.auditTarget="";state.auditData=null;renderMetricsBodyOrFull()}else if(state.sessionTarget){state.sessionTarget="";state.sessionDetail=null;renderMetricsBodyOrFull()}
+});
 document.addEventListener("change",(ev)=>{
 const n=ev.target;if(!n||!n.id)return;
 if(n.id==="g-live-session"){state.liveUi.selectedSessionId=n.value||"";state.liveUi.selectedAgentId="";state.liveUi.collapsedAgents={};state.livePhaseFilter="";loadLiveSession(false)}
@@ -301,9 +406,11 @@ if(metricsSearchTimer)clearTimeout(metricsSearchTimer);metricsSearchTimer=setTim
 });
 window.addEventListener("resize",updateLayoutMode);
 window.addEventListener("message",(ev)=>{
+if(!ev||(window.parent&&ev.source!==window.parent))return;
 const m=ev.data;if(!m||typeof m!=="object")return;
-if(m.id!==undefined&&m.id!==null&&pendingRpc.has(m.id)&&!m.method){const e=pendingRpc.get(m.id);pendingRpc.delete(m.id);if(m.error)e.reject(new Error(m.error.message||JSON.stringify(m.error)));else e.resolve(m.result);return}
-if(m.id!==undefined&&m.id!==null&&m.method){postToHost(m.method==="ping"||m.method==="ui/resource-teardown"?{jsonrpc:"2.0",id:m.id,result:{}}:{jsonrpc:"2.0",id:m.id,error:{code:-32601,message:"Method not found"}});return}
+if(m.id!==undefined&&m.id!==null&&pendingRpc.has(m.id)&&!m.method){const e=pendingRpc.get(m.id);pendingRpc.delete(m.id);if(e.timer)clearTimeout(e.timer);if(m.error)e.reject(new Error(m.error.message||JSON.stringify(m.error)));else e.resolve(m.result);return}
+if(m.method==="ui/resource-teardown"){cleanupResources();if(m.id!==undefined&&m.id!==null)postToHost({jsonrpc:"2.0",id:m.id,result:{}});return}
+if(m.id!==undefined&&m.id!==null&&m.method){postToHost(m.method==="ping"?{jsonrpc:"2.0",id:m.id,result:{}}:{jsonrpc:"2.0",id:m.id,error:{code:-32601,message:"Method not found"}});return}
 if(m.method==="ui/notifications/host-context-changed")applyHostContext(m.params||{});
 else if(m.method==="ui/notifications/tool-input"){
 const a=(m.params&&m.params.arguments)||{};
@@ -317,7 +424,16 @@ const sc=extractStructured(m.params);if(sc)hydrateInitialPayload(sc);else loadOv
 const isLiveArchived=()=>Boolean(state.live&&state.live.selected_session&&(state.live.selected_session.archived||state.live.selected_session.archive_only));
 async function initBridge(){
 try{
-const res=await sendRequest("ui/initialize",{appInfo:{name:"gravity",version:"0.4.0"},appCapabilities:{},protocolVersion:PROTOCOL_VERSION});
+if(window.matchMedia){
+colorMedia=window.matchMedia("(prefers-color-scheme: light)");
+if(colorMedia){
+colorMediaHandler=(e)=>{const ht=state.hostCtx&&state.hostCtx.theme;if(ht!=="light"&&ht!=="dark"){document.documentElement.dataset.theme=e.matches?"light":"dark";document.documentElement.style.colorScheme=e.matches?"light":"dark"}};
+if(colorMedia.addEventListener)colorMedia.addEventListener("change",colorMediaHandler);
+else if(colorMedia.addListener)colorMedia.addListener(colorMediaHandler);
+}
+}
+const ver=(typeof APP_VERSION==="string"&&APP_VERSION)?APP_VERSION:"0.4.0";
+const res=await sendRequest("ui/initialize",{appInfo:{name:"gravity",version:ver},appCapabilities:{},protocolVersion:PROTOCOL_VERSION});
 state.hostCaps=(res&&res.hostCapabilities)||{};applyHostContext((res&&res.hostContext)||{});sendNotification("ui/notifications/initialized",{});
 if(!state.hasToolResult)fallbackTimer=setTimeout(()=>{if(!state.hasToolResult&&state.hostCaps.serverTools)loadOverview(false);else if(!state.hasToolResult){state.loading=false;render()}},450);
 livePollTimer=setInterval(()=>{if(document.visibilityState==="visible"&&state.hostCaps.serverTools&&!state.inflight.live&&!state.liveUi.paused&&!isLiveArchived()&&getActiveTabObj().kind==="live")loadLiveSession(true)},LIVE_POLL_MS);

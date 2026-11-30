@@ -12,7 +12,7 @@ const d=Math.max(0,Number(m[1])||0),t=Math.max(0,Number(m[2])||0);return{done:d,
 function _aggregateLiveWorkspaces(agents){
 const map=new Map();
 (Array.isArray(agents)?agents:[]).forEach((ag)=>{
-if(!ag)return;const ws=String(ag.workspace||"workspace"),kind=String(ag.workspace_kind||"code").toLowerCase(),k=ws+"::"+kind;
+if(!ag)return;const ws=String(ag.workspace||"workspace"),kind=resolveWorkspaceKind(ws,ag.workspace_kind),k=ws+"::"+kind;
 const cur=map.get(k)||{workspace:ws,kind,useful_tokens:0,cache_read_tokens:0,agents_count:0};
 cur.useful_tokens+=Number(ag.useful_tokens)||0;cur.cache_read_tokens+=Number(ag.cache_read_tokens)||0;cur.agents_count+=1;map.set(k,cur);
 });
@@ -33,9 +33,12 @@ top.appendChild(el("span","phase-lbl",(i+1)+". "+String(ph.label||pid)));top.app
 const nums=el("div","phase-nums phase-num");nums.appendChild(el("strong",null,fmtTokens(ph.tokens||0)));nums.appendChild(el("span","mono",fmtDuration(ph.duration_s||0)));card.appendChild(nums);
 card.appendChild(el("div","kpi-sub phase-num",fmtTokens(ph.useful_tokens||0)+" ut. · "+fmtInt(ph.agents||0)+" ag."));grid.appendChild(card);
 if(totTok>0){
-const pct=Math.max(3,Math.round(((Number(ph.tokens)||0)/totTok)*100)),col="var(--g-c"+((i%4)+1)+")",seg=el("div","phase-seg",null,{title:String(ph.label||pid)+" : "+fmtTokens(ph.tokens||0)+" ("+pct+"%)"});
-seg.style.width=pct+"%";seg.style.backgroundColor=col;strip.appendChild(seg);
-const li=el("span","legend-item"),dot=el("span","legend-dot");dot.style.backgroundColor=col;li.appendChild(dot);li.appendChild(el("span","phase-num",String(ph.label||pid)+" "+pct+"%"));leg.appendChild(li);
+const tk=Math.max(0,Number(ph.tokens)||0),rawPct=Math.round((tk/totTok)*100),col="var(--g-c"+((i%4)+1)+")";
+if(tk>0){
+const wPct=Math.max(3,rawPct),seg=el("div","phase-seg",null,{title:String(ph.label||pid)+" : "+fmtTokens(tk)+" ("+rawPct+"%)"});
+seg.style.width=wPct+"%";seg.style.backgroundColor=col;strip.appendChild(seg);
+}
+const li=el("span","legend-item"),dot=el("span","legend-dot");dot.style.backgroundColor=col;li.appendChild(dot);li.appendChild(el("span","phase-num",String(ph.label||pid)+" "+rawPct+"%"));leg.appendChild(li);
 }
 });
 p.appendChild(grid);if(totTok>0){p.appendChild(strip);p.appendChild(leg)}return p;
@@ -100,7 +103,7 @@ if(typeof h.onSelectSession==="function")sel.addEventListener("change",()=>h.onS
 left.appendChild(sel);row.appendChild(left);
 const right=el("div","live-controls"),sw=el("span","search-wrap"),qInp=el("input","input",null,{id:"g-live-q",type:"search",placeholder:"Filtrer agent, modèle…",value:ui.searchQuery||"","data-global-search":"1","aria-label":"Filtrer les agents"});
 sw.appendChild(qInp);sw.appendChild(el("span","kbd-hint","/"));right.appendChild(sw);
-right.appendChild(el("span","badge ok","", {id:"g-live-fresh","data-freshness":"1"}));
+right.appendChild(el("span","badge ok","",{id:"g-live-fresh","data-freshness":"1"}));
 const pBtn=el("button","btn btn-sm","Pause",{id:"g-live-pause",type:"button","data-action":"toggle-live-pause","aria-pressed":"false"});
 if(typeof h.onTogglePause==="function")pBtn.addEventListener("click",()=>h.onTogglePause());
 right.appendChild(pBtn);
@@ -110,13 +113,22 @@ right.appendChild(projBtn);row.appendChild(right);p.appendChild(row);
 _syncLiveToolbar(p,live,ui,h);return p;
 }
 function _renderLiveWorkflowBlock(wf){
-if(!wf||!wf.available)return null;const stLow=String(wf.stage||"").trim().toLowerCase();
-if(wf.is_active!==undefined?!wf.is_active:(!stLow||stLow==="idle"))return null;
+if(!wf||!wf.available)return null;const stLow=String(wf.stage||"idle").trim().toLowerCase()||"idle";
+const isAct=wf.is_active!==undefined?Boolean(wf.is_active):(stLow!=="idle");
+const gOn=String(wf.guard_status||"ON").toUpperCase();
+if(!isAct){
+const p=el("section","panel wf-idle-bar"),head=el("div","panel-head"),bg=el("div","actions-row");
+head.appendChild(el("div","panel-title","Statut Workflow"));
+bg.appendChild(makeBadge("Étape : "+String(wf.stage||"idle"),""));
+bg.appendChild(makeBadge(String(wf.preset_profile||"standard")+" · "+String(wf.mode||"evo"),""));
+bg.appendChild(makeBadge("Garde : "+gOn,gOn==="ON"?"ok":"warn"));
+head.appendChild(bg);p.appendChild(head);return p;
+}
 const p=el("section","panel"),head=el("div","panel-head"),bg=el("div","actions-row");
 head.appendChild(el("div","panel-title","Progression du workflow"));
 bg.appendChild(makeBadge("Étape : "+String(wf.stage||"idle"),"info"));
 bg.appendChild(makeBadge(String(wf.preset_profile||"standard")+" · "+String(wf.mode||"evo"),""));
-const gOn=String(wf.guard_status||"ON").toUpperCase();bg.appendChild(makeBadge("Garde : "+gOn,gOn==="ON"?"ok":"warn"));
+bg.appendChild(makeBadge("Garde : "+gOn,gOn==="ON"?"ok":"warn"));
 head.appendChild(bg);p.appendChild(head);
 const pd=(wf.progress_detail&&typeof wf.progress_detail==="object")?wf.progress_detail:null;
 const prog=_parseWorkflowProgress(wf.progress,pd),bw=el("div","wf-bar"),bh=el("div","ctx-gauge-head");
@@ -145,25 +157,40 @@ p.appendChild(pills);
 if(wf.suggested_profile&&wf.suggested_profile!==wf.preset_profile)p.appendChild(el("div","notice info","Profil suggéré : "+wf.suggested_profile));
 return p;
 }
+const _filterLiveEvents=(list,kind)=>{
+const k=String(kind||"").toLowerCase();if(!k||k==="all")return list;
+return list.filter((e)=>e&&(k==="tool"?(e.kind!=="board"&&e.kind!=="error"):String(e.kind||"")===k));
+};
+function _renderEventFilterBar(curKind,h){
+const cur=String(curKind||"").toLowerCase(),bar=el("div","event-filters",{role:"group","aria-label":"Filtrer les événements"});
+[["","Tous"],["tool","Outils"],["board","Board"],["error","Erreurs"]].forEach(([k,lbl])=>{
+const act=(k===cur)||(k===""&&cur==="all"),btn=el("button","btn btn-sm"+(act?" active":""),lbl,{type:"button","data-action":"filter-live-events","data-ev-kind":k,"aria-pressed":act?"true":"false"});
+if(typeof h.onFilterEvents==="function")btn.addEventListener("click",()=>h.onFilterEvents(k));
+bar.appendChild(btn);
+});
+return bar;
+}
 function _renderEventFeed(events,emptyMsg){
 const list=Array.isArray(events)?events:[];if(!list.length)return el("div","empty",emptyMsg||"Aucun événement récent.");
 const w=el("div","inspector-events");
 list.forEach((ev)=>{
 const r=el("div","event-row"),k=String(ev.kind||"tool");
-r.appendChild(el("span","mono",fmtDate(ev.ts)));
+r.appendChild(el("span","mono",fmtTimeHms(ev.ts)));
 r.appendChild(makeBadge(k==="board"?"Board":(k==="error"?"Erreur":"Outil"),k==="board"?"atelier":(k==="error"?"error":"info")));
 r.appendChild(el("span","pill",String(ev.agent_id||"agent")));r.appendChild(el("strong",null,String(ev.name||"")));
 if(ev.detail)r.appendChild(el("span","preview-text",String(ev.detail)));w.appendChild(r);
 });
 return w;
 }
-function _renderLiveInspector(agents,ag,allEvents,idMap,h){
-const pane=el("aside","inspector-pane",null,{id:"g-live-inspector"}),evList=Array.isArray(allEvents)?allEvents:[];
+function _renderLiveInspector(agents,ag,allEvents,idMap,h,ui){
+const pane=el("aside","inspector-pane",null,{id:"g-live-inspector"}),evList=Array.isArray(allEvents)?allEvents:[],evKind=(ui&&ui.eventFilter)||"";
 if(!ag){
 const head=el("div","panel-head");head.appendChild(el("div","panel-title","Flux & Répartition session"));head.appendChild(makeBadge(evList.length+" év.","info"));pane.appendChild(head);
 pane.appendChild(renderWorkspaceBreakdown(_aggregateLiveWorkspaces(agents)));
-pane.appendChild(el("div","panel-title","Activité récente ("+evList.length+")"));
-pane.appendChild(_renderEventFeed(evList,"Aucun appel d'outil ni message de board récent."));return pane;
+const shown=_filterLiveEvents(evList,evKind),evHead=el("div","panel-head");
+evHead.appendChild(el("div","panel-title","Activité récente ("+shown.length+(shown.length!==evList.length?" / "+evList.length:"")+")"));
+evHead.appendChild(_renderEventFilterBar(evKind,h));pane.appendChild(evHead);
+pane.appendChild(_renderEventFeed(shown,"Aucun appel d'outil ni message de board récent."));return pane;
 }
 const head=el("div","panel-head"),tw=el("div","actions-row");
 tw.appendChild(el("div","panel-title",String(ag.role||ag.id||"Agent")));tw.appendChild(renderStatusBadge(ag.status||"done"));
@@ -176,21 +203,22 @@ const fil=renderFiliationLabel(ag,idMap);if(fil)pane.appendChild(fil);
 if(ag.task_title)pane.appendChild(el("div","agent-task",String(ag.task_title)));
 if(ag.last_tool)pane.appendChild(el("div","mono","Dernier outil : "+String(ag.last_tool)));
 pane.appendChild(renderContextGauge(ag.context_tokens||0,ag.max_context_tokens||0,{label:"Contexte"}));
-const err=Number(ag.error_count!=null?ag.error_count:(ag.error_steps||0))||0,kv=el("div","kv-grid");
-[["Modèle",resolveAgentModel(ag)||"inconnu"],["Phase",String(ag.phase||"—")],["Dépôt",String(ag.workspace||"workspace")],["LLM / Outils",fmtInt(ag.llm_calls||0)+" / "+fmtInt(resolveAgentToolCalls(ag))],["Tokens utiles",fmtTokens(ag.useful_tokens||0)+" · Cache "+fmtPct(ag.cache_hit_pct||0)],["Durée / Erreurs",fmtDuration(ag.duration_s||0)+" · "+fmtInt(err)+" erreur(s)"]].forEach(([k,v])=>{kv.appendChild(el("div","kv-k",k));kv.appendChild(el("div","mono",v))});
-pane.appendChild(kv);
-const agIds=new Set([ag.id,ag.conversation_id].filter(Boolean).map(String)),filtered=evList.filter((ev)=>ev&&agIds.has(String(ev.agent_id||""))),evHead=el("div","panel-head");
-evHead.appendChild(el("div","panel-title","Événements de l'agent ("+filtered.length+")"));
+const err=Number(ag.error_count!=null?ag.error_count:(ag.error_steps||0))||0;
+pane.appendChild(_kvList([["Modèle",resolveAgentModel(ag)||"inconnu"],["Phase",String(ag.phase||"—")],["Dépôt",String(ag.workspace||"workspace")],["LLM / Outils",fmtInt(ag.llm_calls||0)+" / "+fmtInt(resolveAgentToolCalls(ag))],["Tokens utiles",fmtTokens(ag.useful_tokens||0)+" · Cache "+fmtPct(ag.cache_hit_pct||0)],["Durée / Erreurs",fmtDuration(ag.duration_s||0)+" · "+fmtInt(err)+" erreur(s)"]]));
+const agIds=new Set([ag.id,ag.conversation_id].filter(Boolean).map(String)),filtered=evList.filter((ev)=>ev&&agIds.has(String(ev.agent_id||""))),shown=_filterLiveEvents(filtered,evKind),evHead=el("div","panel-head");
+evHead.appendChild(el("div","panel-title","Événements de l'agent ("+shown.length+(shown.length!==filtered.length?" / "+filtered.length:"")+")"));
 const evErr=filtered.filter((e)=>e.kind==="error").length;if(evErr>0)evHead.appendChild(makeBadge(evErr+" erreur(s)","error"));
-pane.appendChild(evHead);pane.appendChild(_renderEventFeed(filtered,"Aucun événement récent pour cet agent."));return pane;
+evHead.appendChild(_renderEventFilterBar(evKind,h));
+pane.appendChild(evHead);pane.appendChild(_renderEventFeed(shown,"Aucun événement récent pour cet agent."));return pane;
 }
 function renderLiveView(container,liveArg,uiArg,handlersArg){
 const live=liveArg!==undefined?liveArg:(typeof state!=="undefined"?state.live:null),rawUi=uiArg||(typeof state!=="undefined"?(state.liveUi||{}):{}),h=handlersArg||{};
 const phaseFilter=rawUi.phaseFilter!=null?rawUi.phaseFilter:(typeof state!=="undefined"?(state.livePhaseFilter||""):"");
 const searchQuery=rawUi.searchQuery!=null?rawUi.searchQuery:(typeof state!=="undefined"?(state.liveSearchQ||""):"");
 const ui=Object.assign({},rawUi,{phaseFilter,searchQuery});
-let tb=null,body=null;
-if(container&&Array.isArray(container.children)){tb=container.children.find((c)=>c&&c.id==="g-live-toolbar")||null;body=container.children.find((c)=>c&&c.id==="g-live-body")||null}
+const kids=container&&container.children?Array.from(container.children):[];
+const tbFound=kids.find((c)=>c&&c.id==="g-live-toolbar")||null,bodyFound=kids.find((c)=>c&&c.id==="g-live-body")||null;
+let tb=tbFound,body=bodyFound;
 if(tb&&body){_syncLiveToolbar(tb,live,ui,h);clearNode(body)}
 else{tb=_renderLiveToolbar(live,ui,h);body=el("div",null,null,{id:"g-live-body"});Object.assign(body.style,{display:"flex",flexDirection:"column",gap:"9px"});container.appendChild(tb);container.appendChild(body)}
 if(!live){body.appendChild(el("div","empty","Chargement de la session en direct..."));return}
@@ -208,7 +236,8 @@ sTitle.appendChild(el("span","panel-title",String(sel.label||sel.swarm_title||se
 sTitle.appendChild(renderWorkspaceKindBadge(sel.workspace_kind));
 if(sel.project)sTitle.appendChild(el("button","btn btn-sm",String(sel.project),{type:"button","data-action":"nav-history","data-project":String(sel.project)}));
 if(isArch){
-sTitle.appendChild(makeBadge(isArchOnly?"Archive seule":"Archivée","info"));
+sTitle.appendChild(makeBadge("Archive RO","info"));
+if(isArchOnly)sTitle.appendChild(makeBadge("Archive seule",""));
 if(sel.recorded)sTitle.appendChild(makeBadge("Enregistrée · #"+String(sel.conversation_id||"").slice(0,8),""));
 }else{
 sTitle.appendChild(makeBadge(sel.captured?("Session unifiée · #"+String(sel.conversation_id||"").slice(0,8)):(sel.recorded?("Enregistrée · #"+String(sel.conversation_id||"").slice(0,8)):"Non enregistrée"),(sel.captured||sel.recorded)?"ok":"warn"));
@@ -236,21 +265,20 @@ const kpiStrip=el("div","kpi-strip");
 hp.appendChild(kpiStrip);body.appendChild(hp);
 body.appendChild(_renderPhaseStepper(live.phases||sel.phases,live.current_phase||sel.current_phase||"",phaseFilter));
 if(wfBlock)body.appendChild(wfBlock);
-const idMap={};agents.forEach((a)=>{if(!a)return;const lbl=String(a.role||a.id||"");if(a.id&&lbl)idMap[String(a.id)]=lbl;if(a.conversation_id&&lbl)idMap[String(a.conversation_id)]=lbl});
+const treeObj=buildAgentHierarchy(agents,{sessionStartedAt:sel.session_started_at||live.session_started_at||"",sessionLastTs:sel.session_last_ts||live.session_last_ts||""});
+const fltInfo=filterAgentHierarchy(treeObj,phaseFilter,searchQuery),parentIds=treeObj.nodes.filter((n)=>n.children.length).map((n)=>n.key),anyCol=Object.values(ui.collapsedAgents||{}).some(Boolean);
 let selAgent=null,selKey="";
 if(ui.selectedAgentId!=="__all__"&&agents.length){
 const tid=String(ui.selectedAgentId||"");selAgent=agents.find((a)=>a&&(String(a.id||"")===tid||String(a.conversation_id||"")===tid))||agents[0];
 if(selAgent)selKey=String(selAgent.id||selAgent.conversation_id||"");
 }
-const treeObj=buildAgentHierarchy(agents,{sessionStartedAt:sel.session_started_at||live.session_started_at||"",sessionLastTs:sel.session_last_ts||live.session_last_ts||""});
-const fltInfo=filterAgentHierarchy(treeObj,phaseFilter,searchQuery),parentIds=treeObj.nodes.filter((n)=>n.children.length).map((n)=>n.key),anyCol=Object.values(ui.collapsedAgents||{}).some(Boolean);
 const layout=el("div","split-tree master-detail"),tp=el("section","panel"),tHead=el("div","panel-head"),tActs=el("div","actions-row");
 tHead.appendChild(el("div","panel-title","Hiérarchie des agents & Modèles"));
 if(parentIds.length)tActs.appendChild(el("button","btn btn-sm",anyCol?"Tout déplier":"Tout replier",{type:"button","data-action":"toggle-live-all","data-ids":parentIds.join(",")}));
 tActs.appendChild(el("span","mono",(fltInfo.hasFilter?fltInfo.directMatch.size+" / ":"")+agents.length+" agent(s)"));tHead.appendChild(tActs);tp.appendChild(tHead);
 if(!agents.length)tp.appendChild(el("div","empty","Aucun agent actif ou historique détecté pour cette session."));
-else tp.appendChild(renderAgentTree(agents,{selectedId:selKey,collapsedIds:ui.collapsedAgents||{},phaseFilter,searchQuery,sessionStartedAt:sel.session_started_at||live.session_started_at||"",sessionLastTs:sel.session_last_ts||live.session_last_ts||"",onSelect:h.onSelectAgent,onToggle:h.onToggleTree}));
-layout.appendChild(tp);layout.appendChild(_renderLiveInspector(agents,selAgent,live.recent_events||[],idMap,h));body.appendChild(layout);
+else tp.appendChild(renderAgentTree(agents,{tree:treeObj,filter:fltInfo,selectedId:selKey,collapsedIds:ui.collapsedAgents||{},phaseFilter,searchQuery,sessionStartedAt:sel.session_started_at||live.session_started_at||"",sessionLastTs:sel.session_last_ts||live.session_last_ts||"",onSelect:h.onSelectAgent,onToggle:h.onToggleTree}));
+layout.appendChild(tp);layout.appendChild(_renderLiveInspector(agents,selAgent,live.recent_events||[],treeObj.idMap,h,ui));body.appendChild(layout);
 const fold=el("details","fold-panel",null,{id:"g-live-breakdown"});if(ui.breakdownOpen)fold.open=true;
 const fSum=el("summary","fold-summary");fSum.appendChild(el("span",null,"Répartition technique & dépôts"));fSum.appendChild(el("span","mono","Atelier vs Code"));fold.appendChild(fSum);
 const fBody=el("div","fold-body");

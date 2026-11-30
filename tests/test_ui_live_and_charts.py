@@ -27,7 +27,20 @@ from mcp.widget_html import render_dashboard_html  # noqa: E402
 
 
 _DOM_HARNESS_JS = r"""
+function makeHtmlCollection(arr) {
+  return new Proxy({
+    get length() { return arr.length; },
+    item(i) { return arr[i] || null; },
+    [Symbol.iterator]() { return arr[Symbol.iterator](); },
+  }, {
+    get(target, prop) {
+      if (typeof prop === "string" && /^\d+$/.test(prop)) return arr[Number(prop)];
+      return Reflect.get(target, prop);
+    },
+  });
+}
 function makeNode(tag) {
+  const kids = [];
   const node = {
     tagName: String(tag).toUpperCase(),
     className: "",
@@ -35,17 +48,17 @@ function makeNode(tag) {
     attrs: {},
     dataset: {},
     style: {},
-    children: [],
+    children: makeHtmlCollection(kids),
     listeners: {},
     value: "",
     selected: false,
     disabled: false,
     open: false,
-    get firstChild() { return this.children[0] || null; },
-    appendChild(child) { this.children.push(child); return child; },
+    get firstChild() { return kids[0] || null; },
+    appendChild(child) { kids.push(child); return child; },
     removeChild(child) {
-      const idx = this.children.indexOf(child);
-      if (idx >= 0) this.children.splice(idx, 1);
+      const idx = kids.indexOf(child);
+      if (idx >= 0) kids.splice(idx, 1);
       return child;
     },
     setAttribute(k, v) {
@@ -103,6 +116,11 @@ function assert(cond, msg) {
   if (!cond) throw new Error("ASSERT FAILED: " + msg);
 }
 
+assert(!Array.isArray(makeNode("div").children), "DOM mock children must be HTMLCollection, not Array");
+assert(fmtRelativeTime("") === "—", "fmtRelativeTime empty returns dash");
+assert(fmtTimeHms("2026-11-25T13:02:45Z") === "13:02:45", "fmtTimeHms extracts HH:MM:SS");
+assert(resolveAgentModel({ model: "unknown", by_model: { unknown: { calls: 9 } } }) === "", "resolveAgentModel excludes unknown");
+assert(resolveAgentModel({ model: "unknown", by_model: { unknown: { calls: 9 }, "gemini-4-flash": { calls: 2 } } }) === "gemini-4-flash", "resolveAgentModel skips unknown in by_model");
 assert(fmtTokens(420) === "420", "fmtTokens small");
 assert(fmtTokens(128400) === "128 k", "fmtTokens k");
 assert(fmtTokens(1500000, true) === "1,5 M tokens", "fmtTokens M unit");
@@ -169,8 +187,9 @@ renderLiveView(zeroProgBox, { available: false, sessions: [], selected_session: 
 assert(collectText(zeroProgBox).includes("Avancement : 0/0"), "0/0 default workflow progress");
 
 const idleBox = makeNode("div");
-renderLiveView(idleBox, { available: false, sessions: [], selected_session: null, agents: [], recent_events: [], workflow: { available: true, is_active: false, stage: "idle", progress: "0/0" } }, {});
-assert(!collectText(idleBox).includes("Progression du workflow"), "idle workflow hidden");
+renderLiveView(idleBox, { available: false, sessions: [], selected_session: null, agents: [], recent_events: [], workflow: { available: true, is_active: false, stage: "idle", progress: "0/0", preset_profile: "standard", mode: "evo", guard_status: "ON" } }, {});
+const idleTxt = collectText(idleBox);
+assert(!idleTxt.includes("Progression du workflow") && idleTxt.includes("Statut Workflow") && idleTxt.includes("idle"), "idle workflow renders compact status banner");
 
 const fullBox = makeNode("div");
 const payload = {
@@ -213,7 +232,7 @@ const payload = {
     { ts: "2026-11-25T13:02:00Z", agent_id: "w3", kind: "error", name: "STEP", detail: "FAILED" }
   ]
 };
-renderLiveView(fullBox, payload, { paused: false, selectedAgentId: "w1", eventsOpen: true });
+renderLiveView(fullBox, payload, { paused: false, selectedAgentId: "w1" });
 const fullTxt = collectText(fullBox);
 assert(fullTxt.includes("Enregistrer") && fullTxt.includes("Pause") && fullTxt.includes("Projets"), "capture, pause & projects buttons");
 assert(findAll(fullBox, (n) => n.attrs && n.attrs["data-freshness"] === "1").length === 1, "freshness badge attr");
@@ -223,6 +242,21 @@ assert(findAll(fullBox, (n) => n.className.includes("tree-children")).length >= 
 assert(findAll(fullBox, (n) => n.className.includes("tree-branch")).length === 3, "3 child .tree-branch containers");
 assert(findAll(fullBox, (n) => n.className.includes("badge-model")).length === 4, "4 model badges in tree headers");
 assert(findAll(fullBox, (n) => n.className.includes("phase-card")).length === 4, "4 phase stepper cards");
+assert(fullTxt.includes("Planification 0%") && findAll(fullBox, (n) => n.className === "phase-seg").length === 3, "0-token phase shows 0% without 3% bar");
+assert(findAll(fullBox, (n) => n.attrs && n.attrs.role === "button" && findAll(n, (k) => k.tagName === "BUTTON").length > 0).length === 0, "no nested button inside role=button");
+// Incremental fast-path renderLiveView works on HTMLCollection (Array.isArray === false)
+const tbBefore = fullBox.children[0];
+renderLiveView(fullBox, payload, { paused: false, selectedAgentId: "w1" });
+assert(fullBox.children[0] === tbBefore, "renderLiveView fast-path preserves toolbar on HTMLCollection");
+// Keyboard Enter/Space on .tree-row triggers onSelect
+let kbSelected = "";
+const kbTree = renderAgentTree(payload.agents, { onSelect: (_ag, k) => { kbSelected = k; } });
+const firstTreeRow = findAll(kbTree, (n) => n.className && n.className.includes("tree-row"))[0];
+(firstTreeRow.listeners.keydown || []).forEach((fn) => fn({ key: "Enter", preventDefault() {} }));
+assert(kbSelected === "coord", "Enter on .tree-row triggers onSelect");
+kbSelected = "";
+(firstTreeRow.listeners.keydown || []).forEach((fn) => fn({ key: " ", preventDefault() {} }));
+assert(kbSelected === "coord", "Space on .tree-row triggers onSelect");
 const treeNode = findAll(fullBox, (n) => n.className.includes("tree-wrap"))[0];
 const treeTxt = collectText(treeNode);
 assert(!treeTxt.includes("├─") && !treeTxt.includes("└─") && !treeTxt.includes("↳"), "no ASCII tree glyphs in renderAgentTree");
@@ -256,7 +290,7 @@ const archOnlyPayload = {
 renderLiveView(archOnlyBox, archOnlyPayload, { selectedSessionId: "cid-3333" });
 const archOnlyTxt = collectText(archOnlyBox);
 assert(findAll(archOnlyBox, (n) => n.attrs && n.attrs["data-action"] === "live-reset-session").length === 1, "Session courante button shown when selectedSessionId set");
-assert(archOnlyTxt.includes("Archive seule — transcript purgé"), "archive_only banner displayed");
+assert(archOnlyTxt.includes("Archive seule — transcript purgé") && archOnlyTxt.includes("Archive RO"), "archive_only banner and Archive RO badge displayed");
 assert(findAll(archOnlyBox, (n) => n.className && n.className.includes("live-dot idle")).length === 1, "idle live-dot for archived/archive_only");
 const updArchBtn = findAll(archOnlyBox, (n) => n.attrs && n.attrs["data-action"] === "live-metrics-action");
 assert(updArchBtn.length === 1 && updArchBtn[0].attrs["data-metrics-action"] === "update" && collectText(updArchBtn[0]).includes("Mettre à jour"), "archived live session offers Mettre à jour");
@@ -264,7 +298,11 @@ assert(!archOnlyTxt.includes("Non enregistrée") && !archOnlyTxt.includes("Enreg
 assert(findAll(archOnlyBox, (n) => n.tagName === "OPTION" && n.selected).length === 1, "single selected option with explicit selectedSessionId");
 const inspNode = findAll(fullBox, (n) => n.id === "g-live-inspector")[0];
 const inspTxt = collectText(inspNode);
-assert(inspTxt.includes("Builder") && inspTxt.includes("↳ Coordinator · N1") && inspTxt.includes("styles.py") && !inspTxt.includes("@w1 GO"), "inspector filters events by selected agent");
+assert(inspTxt.includes("Builder") && inspTxt.includes("↳ Coordinator · N1") && inspTxt.includes("styles.py") && inspTxt.includes("13:00:00") && !inspTxt.includes("@w1 GO"), "inspector filters events by selected agent and shows HH:MM:SS");
+const evBoardBox = makeNode("div");
+renderLiveView(evBoardBox, payload, { selectedAgentId: "__all__", eventFilter: "board" });
+const evBoardTxt = collectText(findAll(evBoardBox, (n) => n.id === "g-live-inspector")[0]);
+assert(evBoardTxt.includes("@w1 GO") && !evBoardTxt.includes("styles.py") && evBoardTxt.includes("13:01:00"), "eventFilter board keeps only board events");
 
 const phaseBox = makeNode("div");
 renderLiveView(phaseBox, payload, { phaseFilter: "production", selectedAgentId: "w1" });
@@ -470,23 +508,27 @@ class TestUiLiveAndCharts(unittest.TestCase):
     def test_html_budget_and_security_invariants(self) -> None:
         html = render_dashboard_html()
         html_bytes = len(html.encode("utf-8"))
-        self.assertLess(html_bytes, 150 * 1024, msg=f"HTML bundle {html_bytes} B exceeds 150 KiB budget")
+        self.assertLessEqual(html_bytes, 135000, msg=f"HTML bundle {html_bytes} B exceeds 135 000 B budget")
+        self.assertLess(html_bytes, 150 * 1024)
         for forbidden in (
-            "innerHTML", "http://", "https://", "window.confirm", "window.alert", "window.prompt",
+            "innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "new Function",
+            "http://", "https://", "window.confirm", "window.alert", "window.prompt",
             "0/8", "gravity-studio", "gravity-bridge",
         ):
             self.assertNotIn(forbidden, html)
         for dead in ("renderWorkflowView", "renderArchitectSvgChart", "renderBridgeView", "renderBridgeSvgChart"):
             self.assertNotIn(dead, html)
         for css_token in (
-            "@container app", ".master-detail", ".agent-card", ".ctx-gauge", ".badge-atelier", ".badge-code",
-            ".fold-panel", ".inline-confirm", ".badge.src-root", ".agent-filiation", ".agent-done-fold", ".agent-group.has-error",
+            "@container app", ".master-detail", ".agent-card", ".ctx-gauge", "#g-toast-slot", "prefers-reduced-motion",
+            ".fold-panel", ".inline-confirm", ".badge.src-root", ".agent-filiation", ".tree-item", ".wf-idle-bar",
             ".topbar", ".nav-sys", ".kpi-strip", ".tree-row", ".tree-indent", ".gantt-mini",
             ".inspector-pane", ".slide-over", ".proj-grid", ".wave-group", 'data-layout="compact"',
             ".phase-stepper", ".tree-children", ".tree-branch", ".badge-model", ".ab-row", ".kbd-hint",
-            ".archive-banner", ".pagination-bar", ".btn-reset-session",
+            ".archive-banner", ".pagination-bar", ".btn-reset-session", ".event-filters", "#94a3b8", "#5f6368",
         ):
             self.assertIn(css_token, WIDGET_CSS)
+        for dead_css in (".agent-done-fold", ".agent-group", ".badge-atelier", ".badge-code", ".svg-box", ".tab-count", ".split.with-drawer"):
+            self.assertNotIn(dead_css, WIDGET_CSS)
         for js_symbol in (
             "fmtTokens", "fmtDuration", "fmtPct", "renderContextGauge", "renderStackedBars", "renderWorkspaceBreakdown",
             "renderMetricKpiCard", "renderLiveView", "renderMetricsUnifiedView", "resolveAgentModel", "resolveAgentToolCalls",
@@ -498,10 +540,13 @@ class TestUiLiveAndCharts(unittest.TestCase):
 
     def test_app_controller_and_live_view_contracts(self) -> None:
         self.assertNotIn("pollInFlight", APP_JS)
+        self.assertNotIn("eventsOpen", APP_JS)
         for token in (
             "inflight", "reqSeq", "ResizeObserver", "Escape", "CLICK_HANDLERS", "g-content", "g-slideover",
             "data-freshness", "livePhaseFilter", "metricsAxis", "auditCompareA", "auditCompareB",
             "metricsLimit", "open-live-session", "live-reset-session", "metrics-load-more", "isLiveArchived",
+            "CSS.escape", "ev.source", "ui/resource-teardown", "cleanupResources", "retry-toast",
+            "filter-live-events", "aria-labelledby", "APP_VERSION",
         ):
             self.assertIn(token, APP_JS)
         self.assertIn("data-freshness", LIVE_VIEWS_JS)
@@ -510,6 +555,9 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertIn("buildAgentHierarchy", CHARTS_JS)
         self.assertIn("renderAgentTree", CHARTS_JS)
         self.assertIn("renderTimelineBar", CHARTS_JS)
+        self.assertIn("fmtTimeHms", CHARTS_JS)
+        self.assertIn("resolveWorkspaceKind", CHARTS_JS)
+        self.assertIn("_kvList", CHARTS_JS)
         self.assertIn("renderMetricsUnifiedView", METRICS_VIEWS_JS)
 
     def test_js_syntax_and_dom_renderers(self) -> None:
@@ -539,6 +587,59 @@ class TestUiLiveAndCharts(unittest.TestCase):
             out = json.loads(run.stdout.strip())
             self.assertTrue(out.get("ok"))
 
+            smoke_js = tmp_path / "bundle_smoke.js"
+            smoke_harness = r"""
+const bNodes = {}, bWin = {}, bDocs = {};
+function bNode(tag) {
+  const k = [];
+  return {
+    tagName: String(tag).toUpperCase(), className: "", textContent: "", attrs: {}, dataset: {}, style: {},
+    children: new Proxy({ get length(){return k.length}, item(i){return k[i]||null}, [Symbol.iterator](){return k[Symbol.iterator]()} }, { get(t,p){return /^\d+$/.test(String(p))?k[Number(p)]:Reflect.get(t,p)} }),
+    value: "", selected: false, disabled: false, classList: { contains: () => false },
+    get firstChild() { return k[0] || null; },
+    appendChild(c) { k.push(c); return c; },
+    removeChild(c) { const i = k.indexOf(c); if (i >= 0) k.splice(i, 1); return c; },
+    setAttribute(a, v) { this.attrs[a] = String(v); if (a === "id") { this.id = String(v); bNodes[this.id] = this; } },
+    getAttribute(a) { return Object.prototype.hasOwnProperty.call(this.attrs, a) ? this.attrs[a] : null; },
+    addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; }, focus() {},
+  };
+}
+const bRoot = bNode("div"); bRoot.setAttribute("id", "root");
+const document = {
+  documentElement: { dataset: {}, style: { setProperty() {} } }, visibilityState: "visible", activeElement: null,
+  head: bNode("head"), createElement: bNode, createElementNS: (_ns, t) => bNode(t),
+  getElementById: (id) => bNodes[id] || null, querySelector: () => null, querySelectorAll: () => [],
+  addEventListener: (e, fn) => { (bDocs[e] = bDocs[e] || []).push(fn); },
+};
+let bInitOk = false, bTeardownOk = false;
+const window = {
+  innerWidth: 1200, scrollX: 0, scrollY: 0,
+  parent: {
+    postMessage(m) {
+      if (m && m.id === 990 && m.result) bTeardownOk = true;
+      if (m && m.method === "ui/initialize") {
+        bInitOk = true;
+        setTimeout(() => (bWin.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", id: m.id, result: { hostCapabilities: { serverTools: false }, hostContext: {} } } })), 0);
+      }
+    }
+  },
+  addEventListener: (e, fn) => { (bWin[e] = bWin[e] || []).push(fn); }, scrollTo() {},
+};
+"""
+            smoke_tail = r"""
+setTimeout(() => {
+  (bWin.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: { initial_view: "live", overview: { doctor: { status: "ok" }, tabs: [{ id: "live", kind: "live", label: "Session" }] }, live: { available: false, sessions: [], selected_session: null, agents: [], recent_events: [] } } } } }));
+  (bWin.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", id: 990, method: "ui/resource-teardown" } }));
+  if (!bInitOk || !bTeardownOk || !bNodes["g-live-toolbar"]) { console.error("Minified bundle smoke failed", { bInitOk, bTeardownOk, hasTb: Boolean(bNodes["g-live-toolbar"]) }); process.exit(1); }
+  console.log(JSON.stringify({ smoke: true }));
+  process.exit(0);
+}, 30);
+"""
+            smoke_js.write_text("\n".join([smoke_harness, match.group(1), smoke_tail]), encoding="utf-8")
+            srun = subprocess.run([node_bin, str(smoke_js)], capture_output=True, text=True, check=False)
+            self.assertEqual(srun.returncode, 0, msg=srun.stderr or srun.stdout)
+            self.assertTrue(json.loads(srun.stdout.strip()).get("smoke"))
+
     def test_app_js_remove_refresh_and_inline_confirm_handlers(self) -> None:
         node_bin = shutil.which("node")
         if not node_bin:
@@ -546,10 +647,26 @@ class TestUiLiveAndCharts(unittest.TestCase):
 
         app_test_js = r"""
 const calls = [];
+const hostPosts = [];
 const docListeners = {};
 const winListeners = {};
 const nodesById = {};
+let roDisconnected = 0;
+let failOverviewOnce = false;
+let cssEscaped = [];
+globalThis.CSS = { escape: (v) => { cssEscaped.push(String(v)); return String(v).replace(/["\\]/g, "\\$&"); } };
+globalThis.ResizeObserver = class { observe() {} disconnect() { roDisconnected++; } };
+function mkHtmlCol(arr) {
+  return new Proxy({
+    get length() { return arr.length; },
+    item(i) { return arr[i] || null; },
+    [Symbol.iterator]() { return arr[Symbol.iterator](); },
+  }, {
+    get(t, p) { return (typeof p === "string" && /^\d+$/.test(p)) ? arr[Number(p)] : Reflect.get(t, p); }
+  });
+}
 function mkNode(tag) {
+  const kids = [];
   return {
     tagName: String(tag).toUpperCase(),
     className: "",
@@ -557,23 +674,26 @@ function mkNode(tag) {
     attrs: {},
     dataset: {},
     style: {},
-    children: [],
+    children: mkHtmlCol(kids),
     value: "",
     selected: false,
     disabled: false,
     classList: { contains: (c) => false },
-    get firstChild() { return this.children[0] || null; },
-    appendChild(ch) { this.children.push(ch); return ch; },
-    removeChild(ch) { const i = this.children.indexOf(ch); if (i >= 0) this.children.splice(i, 1); return ch; },
+    get firstChild() { return kids[0] || null; },
+    appendChild(ch) { ch.parentNode = this; kids.push(ch); return ch; },
+    removeChild(ch) { const i = kids.indexOf(ch); if (i >= 0) { kids.splice(i, 1); ch.parentNode = null; } return ch; },
     setAttribute(k, v) { this.attrs[k] = String(v); if (k === "id") { this.id = String(v); nodesById[this.id] = this; } },
     getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
     addEventListener() {},
     querySelector() { return null; },
-    focus() { this._focused = true; },
+    querySelectorAll() { return []; },
+    contains(n) { return n === this || kids.some((k) => k.contains && k.contains(n)); },
+    focus() { this._focused = true; document.activeElement = this; },
   };
 }
 const rootNode = mkNode("div");
 rootNode.setAttribute("id", "root");
+let throwOnQuerySelector = false;
 const document = {
   documentElement: { dataset: {}, style: { setProperty() {} } },
   visibilityState: "visible",
@@ -582,7 +702,7 @@ const document = {
   createElement: mkNode,
   createElementNS: (_ns, t) => mkNode(t),
   getElementById: (id) => nodesById[id] || null,
-  querySelector: () => null,
+  querySelector: () => { if (throwOnQuerySelector) throw new Error("invalid selector"); return null; },
   querySelectorAll: () => [],
   addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
 };
@@ -592,10 +712,11 @@ const window = {
   scrollY: 0,
   parent: {
     postMessage(msg) {
+      hostPosts.push(msg);
       if (!msg || msg.id == null) return;
       if (msg.method === "ui/initialize") {
         setTimeout(() => {
-          (winListeners.message || []).forEach((fn) => fn({ data: { jsonrpc: "2.0", id: msg.id, result: { hostCapabilities: { serverTools: true }, hostContext: {} } } }));
+          (winListeners.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", id: msg.id, result: { hostCapabilities: { serverTools: true }, hostContext: {} } } }));
         }, 0);
         return;
       }
@@ -604,7 +725,12 @@ const window = {
         const args = (msg.params && msg.params.arguments) || {};
         calls.push({ name, args });
         let result;
-        if (name === "gravity_metrics_action" && args.target === "stale-target") {
+        if (name === "gravity_get_overview" && failOverviewOnce) {
+          failOverviewOnce = false;
+          result = { isError: true, content: [{ type: "text", text: "Serveur occupé" }] };
+        } else if (name === "gravity_read_audit") {
+          result = { isError: false, structuredContent: { found: true, title: "Audit New", content: "ok" } };
+        } else if (name === "gravity_metrics_action" && args.target === "stale-target") {
           result = { isError: true, content: [{ type: "text", text: "Historique vide." }], structuredContent: { ok: false, message: "Historique vide." } };
         } else if (name === "gravity_metrics_action" && args.action === "update-meta") {
           result = { isError: false, content: [{ type: "text", text: "OK" }], structuredContent: { ok: true, message: "OK", detail_slug: "new-slug", record: { detail_slug: "new-slug", label: "New Label" } } };
@@ -620,7 +746,7 @@ const window = {
           result = { isError: false, structuredContent: { available: true, changed: true, unchanged: false, doctor: { status: "ok" }, tabs: [{ id: "metrics", kind: "metrics", label: "Historique" }] } };
         }
         setTimeout(() => {
-          (winListeners.message || []).forEach((fn) => fn({ data: { jsonrpc: "2.0", id: msg.id, result } }));
+          (winListeners.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", id: msg.id, result } }));
         }, 0);
       }
     }
@@ -798,6 +924,90 @@ const window = {
   await new Promise((r) => setTimeout(r, 20));
   if (state.liveUi.selectedSessionId !== "" || !calls.some((c) => c.name === "gravity_get_live_session" && c.args.session_id === "")) {
     throw new Error("live-reset-session failed to reset selectedSessionId");
+  }
+
+  // Test ev.source rejection on untrusted postMessage
+  state.loading = true;
+  (winListeners.message || []).forEach((fn) => fn({ source: { foreign: true }, data: { jsonrpc: "2.0", method: "ui/notifications/tool-cancelled" } }));
+  (winListeners.message || []).forEach((fn) => fn({ source: null, data: { jsonrpc: "2.0", method: "ui/notifications/tool-cancelled" } }));
+  if (state.loading !== true) throw new Error("untrusted ev.source message was not ignored");
+
+  // Test loadChannelState handles res.isError with retry button
+  calls.length = 0;
+  failOverviewOnce = true;
+  state.toast = null;
+  await loadOverview(false);
+  if (!state.toast || !state.toast.isError || typeof state.toast.retry !== "function") {
+    throw new Error("res.isError did not surface error toast with retry callback");
+  }
+  CLICK_HANDLERS["retry-toast"]();
+  await new Promise((r) => setTimeout(r, 20));
+  if (calls.filter((c) => c.name === "gravity_get_overview").length < 2 || state.toast !== null) {
+    throw new Error("retry-toast did not retry loadOverview");
+  }
+
+  // Test openAuditReader resets state.auditData = null synchronously
+  state.auditData = { found: true, title: "Old Audit" };
+  const audPromise = openAuditReader("aud-new.md");
+  if (state.auditData !== null) throw new Error("openAuditReader did not reset state.auditData to null");
+  await audPromise;
+  if (!state.auditData || state.auditData.title !== "Audit New") throw new Error("openAuditReader did not load new audit");
+
+  // Test CSS.escape + try/catch in restoreFocusAndScroll
+  cssEscaped.length = 0;
+  throwOnQuerySelector = true;
+  restoreFocusAndScroll({ scrollX: 0, scrollY: 0, action: "open-session-detail", target: 'a"b/c' });
+  throwOnQuerySelector = false;
+  if (!cssEscaped.includes('a"b/c')) throw new Error("restoreFocusAndScroll did not call CSS.escape");
+
+  // Test '/' shortcut guards (ctrlKey / isContentEditable)
+  searchInp._focused = false;
+  (docListeners.keydown || []).forEach((fn) => fn({ key: "/", ctrlKey: true, preventDefault() {} }));
+  if (searchInp._focused) throw new Error("Ctrl+/ should not focus search");
+  document.activeElement = { tagName: "DIV", isContentEditable: true };
+  (docListeners.keydown || []).forEach((fn) => fn({ key: "/", preventDefault() {} }));
+  if (searchInp._focused) throw new Error("isContentEditable '/' should not focus search");
+  document.activeElement = null;
+
+  // Test global Enter/Space keydown on .tree-row ([role=button][data-action])
+  const rowEvt = mkNode("div");
+  rowEvt.setAttribute("role", "button");
+  rowEvt.setAttribute("data-action", "select-live-agent");
+  rowEvt.setAttribute("data-agent-id", "ag-kb-1");
+  (docListeners.keydown || []).forEach((fn) => fn({ key: "Enter", target: rowEvt, preventDefault() {} }));
+  if (state.liveUi.selectedAgentId !== "ag-kb-1") throw new Error("Enter on .tree-row did not select agent");
+
+  // Test slide-over aria-labelledby and focus restoration on close
+  state.auditTarget = "";
+  state.auditData = null;
+  state.slideOver = null;
+  renderSlideOver();
+  const openerBtn = mkNode("button");
+  document.activeElement = openerBtn;
+  state.slideOver = { title: "Mon Titre", render() {} };
+  renderSlideOver();
+  const dlg = nodesById["g-slideover"].children[0].children[0];
+  if (!dlg || dlg.getAttribute("aria-labelledby") !== "g-slideover-title") {
+    throw new Error("slide-over missing aria-labelledby");
+  }
+  state.slideOver = null;
+  renderSlideOver();
+  if (!openerBtn._focused) throw new Error("slide-over close did not restore focus to opener");
+
+  // Test pendingRpc timeout rejects cleanly
+  let timedOut = false;
+  try {
+    await sendRequest("never/replied", {}, 100);
+  } catch (e) {
+    timedOut = String(e.message || "").includes("Délai dépassé");
+  }
+  if (!timedOut) throw new Error("pendingRpc did not reject on timeout");
+
+  // Test ui/resource-teardown cleans up ResizeObserver & timers and replies
+  hostPosts.length = 0;
+  (winListeners.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", id: 999, method: "ui/resource-teardown" } }));
+  if (roDisconnected < 1 || !hostPosts.some((p) => p.id === 999 && p.result)) {
+    throw new Error("ui/resource-teardown did not disconnect ResizeObserver or reply");
   }
 
   console.log(JSON.stringify({ ok: true }));
