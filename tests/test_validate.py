@@ -147,7 +147,7 @@ class TestValidate(unittest.TestCase):
             skill_path = copy_dir / "skills" / "gravity" / "SKILL.md"
             base = (
                 "---\nname: gravity\ndescription: \"Skill test\"\n---\n"
-                "init status modules doctor dashboard update help\n"
+                "init status modules doctor dashboard update export import help\n"
             )
 
             skill_path.write_bytes((base + ("x" * 6000) + "\n").encode("utf-8"))
@@ -162,13 +162,18 @@ class TestValidate(unittest.TestCase):
             self.assertIn("BOM UTF-8", joined_enc)
             self.assertIn("CRLF", joined_enc)
 
-            skill_path.write_text(
-                "---\nname: gravity\ndescription: \"Skill test\"\n---\ninit status modules doctor dashboard update\n",
-                encoding="utf-8",
-            )
-            report_no_help = self._validate_copy(copy_dir)
-            self.assertFalse(report_no_help.ok(strict=True))
-            self.assertTrue(any("help" in err for err in report_no_help.errors))
+            for missing in ("help", "export", "import"):
+                kept = " ".join(
+                    c for c in ("init", "status", "modules", "doctor", "dashboard", "update", "export", "import", "help")
+                    if c != missing
+                )
+                skill_path.write_text(
+                    f"---\nname: gravity\ndescription: \"Skill test\"\n---\n{kept}\n",
+                    encoding="utf-8",
+                )
+                rep_missing = self._validate_copy(copy_dir)
+                self.assertFalse(rep_missing.ok(strict=True))
+                self.assertTrue(any(missing in err for err in rep_missing.errors), msg=rep_missing.errors)
 
     def test_repo_root_agents_md_budget_and_encoding(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -277,6 +282,46 @@ class TestValidate(unittest.TestCase):
             joined = "\n".join(rep.errors)
             self.assertIn("innerHTML", joined)
             self.assertIn("https://", joined)
+
+    def test_mcp_dry_run_rejects_extended_xss_budget_and_tool_visibility(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            copy_dir = Path(tmp) / "plugin"
+            shutil.copytree(PLUGIN_ROOT, copy_dir, ignore=shutil.ignore_patterns("__pycache__"))
+            (copy_dir / "mcp" / "widget_html.py").write_text(
+                (
+                    "def render_dashboard_html():\n"
+                    '    return "<div onclick=\\"x()\\"><script>'
+                    "x.outerHTML=1;x.insertAdjacentHTML('beforeend','a');"
+                    "document.write(1);eval('1');new Function('return 1');"
+                    "location='javascript:void(0)';"
+                    + ("a" * 136_000)
+                    + '</script></div>"\n'
+                ),
+                encoding="utf-8",
+            )
+            tools_src = (copy_dir / "mcp" / "tools_schema.py").read_text(encoding="utf-8")
+            # Change visibility on gravity_metrics_action and gravity_read_audit from ["app"] to ["model", "app"]
+            tools_mut = tools_src.replace('"_meta": {"ui": {"visibility": ["app"]}},', '"_meta": {"ui": {"visibility": ["model", "app"]}},')
+            (copy_dir / "mcp" / "tools_schema.py").write_text(tools_mut, encoding="utf-8")
+
+            rep = plugin_validator.Report()
+            plugin_validator._run_mcp_dry_run(copy_dir, rep)
+            self.assertFalse(rep.ok(strict=True))
+            joined = "\n".join(rep.errors)
+            for token in (
+                "outerHTML",
+                "insertAdjacentHTML",
+                "document.write",
+                "eval(",
+                "new Function",
+                "javascript:",
+                "on*=",
+                "gravity_metrics_action",
+                "gravity_read_audit",
+                "gravity_get_overview",
+            ):
+                self.assertIn(token, joined)
+            self.assertTrue(any("135000" in w or "135 000" in w for w in rep.warnings), msg=rep.warnings)
 
     def test_suggested_prompts_ux_guards(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -490,6 +490,145 @@ state.metrics.audits = [
   assert(findAll(axBox, (n) => n.className && n.className.includes("ab-row")).length >= 1, "audit comparator category diff bar rendered");
 });
 
+// Pure-DOM Markdown reader for auditData
+state.metricsSub = "overview";
+state.auditTarget = "aud-md.md";
+state.auditData = {
+  found: true, title: "Audit MD", verdict: "PASS", verdict_tone: "ok",
+  content: "# Titre Principal\n## Sous-section\n- point un\n- point deux\n```py\nprint('ok')\n```\nParagraphe final"
+};
+const mdBox = makeNode("div");
+renderMetricsUnifiedView(mdBox);
+assert(findAll(mdBox, (n) => n.tagName === "H2" && n.textContent === "Titre Principal").length === 1, "markdown H2 heading rendered");
+assert(findAll(mdBox, (n) => n.tagName === "H3" && n.textContent === "Sous-section").length === 1, "markdown H3 heading rendered");
+assert(findAll(mdBox, (n) => n.tagName === "LI").length === 2, "markdown list items rendered");
+assert(findAll(mdBox, (n) => n.tagName === "PRE" && n.textContent.includes("print('ok')")).length === 1, "markdown fenced code rendered");
+assert(collectText(mdBox).includes("Paragraphe final"), "markdown paragraph rendered");
+state.auditTarget = "";
+state.auditData = null;
+
+// Overview: doc.warnings shown when ov.warnings=[], m.errors inline, module without tab inspection & readable info.ui
+state.overview = {
+  doctor: { status: "warn", module_count: 2, valid_count: 1, warnings: ["Doc Warn Only"] },
+  warnings: [],
+  tabs: [{ id: "overview", kind: "core", label: "Système" }],
+  modules: [
+    { id: "mod-notab", display_name: "NoTab", valid: false, errors: ["Module contract invalid"] },
+    { id: "core", display_name: "Core", valid: true, commands: ["/gravity"] }
+  ]
+};
+state.moduleCache = state.moduleCache || {};
+state.moduleLoading = state.moduleLoading || {};
+state.moduleCache["mod-notab"] = {
+  found: true, valid: true, plugin_name: "notab", version: "1.0", role: "helper",
+  ui: { mode: "panel", target: "mod-notab" }, storage: { subdir: "notab", exists: true }, top_entries: []
+};
+const ovBox = makeNode("div");
+renderOverviewView(ovBox);
+const ovTxt = collectText(ovBox);
+assert(ovTxt.includes("Doc Warn Only"), "doc.warnings shown when ov.warnings is empty []");
+assert(ovTxt.includes("Module contract invalid"), "m.errors shown inline on invalid module");
+const noTabCard = findAll(ovBox, (n) => n.className === "mod-card")[0];
+assert(noTabCard && (noTabCard.listeners.click || []).length === 1, "module without tab has click inspection handler");
+state.slideOver = null;
+noTabCard.listeners.click[0]();
+assert(state.slideOver && state.slideOver.title.includes("NoTab"), "clicking module without tab opens slideOver inspection");
+const modPane = makeNode("div");
+state.slideOver.render(modPane);
+const modPaneTxt = collectText(modPane);
+assert(modPaneTxt.includes("panel (mod-notab)") && !modPaneTxt.includes('{"mode"'), "info.ui formatted readably");
+state.slideOver = null;
+
+// Metrics: real by_project.useful_tokens (no llm_calls * 1000), KPI #2 sparkline llm_calls, sticky inspector before tree, A/B colors, reset filters, Toutes(total_matching), aria-labels
+state.metricsProject = "gravity";
+state.metricsQ = "abc";
+state.metricsSort = "errors";
+state.metricsFilter = "recorded";
+state.metricsSub = "overview";
+state.metrics = {
+  projects: ["gravity"],
+  kpis: { sessions_count: 2, total_tokens: 13000, useful_tokens: 4200, total_llm_calls: 10 },
+  by_workspace: [],
+  by_project: [{ project: "gravity", llm_calls: 9, useful_tokens: 4200, sessions: 2 }],
+  records: [
+    { conversation_id: "c1", label: "Sess A", total_tokens: 5000, input_tokens: 1500, output_tokens: 500, llm_calls: 3, cache_hit_rate_pct: 50, error_steps: 2, wall_clock_s: 100 },
+    { conversation_id: "c2", label: "Sess B", total_tokens: 8000, input_tokens: 2000, output_tokens: 200, llm_calls: 7, cache_hit_rate_pct: 75, error_steps: 0, wall_clock_s: 50 }
+  ],
+  total_matching: 42,
+  pending_sessions: [],
+  ignored_sessions: [],
+  audits: []
+};
+const bpBox = makeNode("div");
+renderMetricsUnifiedView(bpBox);
+const bpTxt = collectText(bpBox);
+assert(bpTxt.includes("4 k") && !bpTxt.includes("9 k"), "by_project fallback uses real useful_tokens without llm_calls*1000 synthesis");
+
+state.metricsSub = "sessions";
+state.compareOpen = true;
+state.sessionEditOpen = true;
+state.sessionTarget = "c1";
+state.sessionDetailSub = "agents";
+state.sessionDetail = {
+  found: true, slug: "c1", conversation_id: "c1", label: "Sess A", record: state.metrics.records[0],
+  detail: { summary: {}, agents: [{ id: "a1", role: "Coord", depth: 0, llm_calls: 3, tool_calls: 2 }] }
+};
+const sessBox = makeNode("div");
+renderMetricsUnifiedView(sessBox);
+const sessTxt = collectText(sessBox);
+assert(sessTxt.includes("Toutes (42)"), "Toutes tab uses total_matching");
+assert(sessTxt.includes("Réinitialiser les filtres"), "reset filters button rendered");
+const qMetricsInp = findAll(sessBox, (n) => n.id === "g-metrics-q")[0];
+assert(qMetricsInp && Boolean(qMetricsInp.getAttribute("aria-label")), "g-metrics-q has aria-label");
+const editLblInp = findAll(sessBox, (n) => n.id === "g-edit-label")[0];
+assert(editLblInp && editLblInp.getAttribute("aria-label") === "Label", "session edit field has aria-label");
+assert(findAll(sessBox, (n) => n.className && n.className.includes("badge ok")).length >= 1 && findAll(sessBox, (n) => n.className && n.className.includes("badge warn")).length >= 1, "A/B comparator colors positive/negative deltas");
+const drawer = findAll(sessBox, (n) => n.className === "slide-over")[0];
+const inspIdx = Array.from(drawer.children).findIndex((c) => c.id === "g-session-inspector");
+const treeIdx = Array.from(drawer.children).findIndex((c) => c.className && c.className.includes("tree-wrap"));
+assert(inspIdx >= 0 && treeIdx > inspIdx && drawer.children[inspIdx].style.position === "sticky", "sticky inspector precedes agent tree in slide-over");
+const rstBtn = findAll(sessBox, (n) => n.id === "g-metrics-reset")[0];
+assert(rstBtn.className.includes("btn-primary"), "reset button highlighted when filters active");
+rstBtn.listeners.click[0]();
+assert(state.metricsProject === "" && state.metricsQ === "" && state.metricsFilter === "recorded" && state.metricsSort === "date" && !rstBtn.className.includes("btn-primary"), "reset filters clears metrics filters and btn-primary");
+state.sessionTarget = "";
+state.sessionDetail = null;
+state.sessionEditOpen = false;
+state.compareOpen = false;
+
+// Architect: single <option selected>, ECOSYSTEM.md budget gauge, wave progress bar, quick filter #g-arch-q
+state.selectedAtelier = "/a2";
+state.architectSub = "waves";
+state.architectQ = "W1";
+state.architect = {
+  available: true,
+  atelier_root: "/a1",
+  ateliers: [{ workspace_path: "/a1", workspace_name: "A1" }, { workspace_path: "/a2", workspace_name: "A2" }],
+  ecosystem: { exists: true, size_bytes: 3000, budget_bytes: 6000, over_budget: false, alerts: [] },
+  delta: { exists: true, editorial_status: "OK", hygiene_alerts: [] },
+  projects: [{ id: "gravity", name: "Gravity" }],
+  specs: [],
+  tasks: [
+    { filename: "t1.md", title: "Task W1", target_project: "gravity", wave: 1, status: "done", status_code: "done" },
+    { filename: "t2.md", title: "Other", target_project: "gravity", wave: 2, status: "ready", status_code: "ready" }
+  ],
+  waves_summary: { waves_count: 2, waves: [] },
+  audits: []
+};
+const archFltBox = makeNode("div");
+renderArchitectView(archFltBox);
+assert(findAll(archFltBox, (n) => n.tagName === "OPTION" && n.selected).length === 1, "g-arch-ws selects single option");
+assert(findAll(archFltBox, (n) => n.attrs && n.attrs["aria-label"] === "Budget ECOSYSTEM.md").length === 1, "ECOSYSTEM.md budget gauge rendered");
+assert(findAll(archFltBox, (n) => n.attrs && n.attrs["aria-label"] === "Avancement vague").length === 1, "wave progress bar rendered");
+assert(collectText(archFltBox).includes("Task W1") && !collectText(archFltBox).includes("Other"), "g-arch-q filters tasks");
+
+state.architect.available = false;
+state.selectedAtelier = "/missing-atelier";
+const archInvBox = makeNode("div");
+renderArchitectView(archInvBox);
+const invOpts = findAll(archInvBox, (n) => n.tagName === "OPTION" && n.selected);
+assert(invOpts.length === 1 && invOpts[0].value === "/missing-atelier", "invalid atelier selected when !arch.available");
+
 console.log(JSON.stringify({ ok: true }));
 """
 
@@ -504,6 +643,7 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertLess(len((ui_dir / "charts_js.py").read_text(encoding="utf-8").splitlines()), 600)
         self.assertLess(len((ui_dir / "live_views_js.py").read_text(encoding="utf-8").splitlines()), 600)
         self.assertLess(len((ui_dir / "metrics_views_js.py").read_text(encoding="utf-8").splitlines()), 800)
+        self.assertLess(len((ui_dir / "views_js.py").read_text(encoding="utf-8").splitlines()), 800)
 
     def test_html_budget_and_security_invariants(self) -> None:
         html = render_dashboard_html()
@@ -559,6 +699,9 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertIn("resolveWorkspaceKind", CHARTS_JS)
         self.assertIn("_kvList", CHARTS_JS)
         self.assertIn("renderMetricsUnifiedView", METRICS_VIEWS_JS)
+        self.assertNotIn("*1000", METRICS_VIEWS_JS)
+        self.assertNotIn("_wsKind", METRICS_VIEWS_JS)
+        self.assertIn("_clearMetricsSlideState", METRICS_VIEWS_JS)
 
     def test_js_syntax_and_dom_renderers(self) -> None:
         node_bin = shutil.which("node")
@@ -1008,6 +1151,38 @@ const window = {
   (winListeners.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", id: 999, method: "ui/resource-teardown" } }));
   if (roDisconnected < 1 || !hostPosts.some((p) => p.id === 999 && p.result)) {
     throw new Error("ui/resource-teardown did not disconnect ResizeObserver or reply");
+  }
+
+  // Test metrics slide-over cleanup on close-slideover, Escape, and select-tab
+  state.activeTab = "metrics";
+  state.sessionTarget = "s-close";
+  state.sessionDetail = { found: true };
+  state.slideOver = { title: "Close Test", render() {} };
+  const closeBtn = mkNode("button");
+  closeBtn.setAttribute("data-action", "close-slideover");
+  closeBtn.closest = () => closeBtn;
+  (docListeners.click || []).forEach((fn) => fn({ target: closeBtn }));
+  if (state.slideOver !== null || state.sessionTarget !== "" || state.sessionDetail !== null) {
+    throw new Error("close-slideover did not clear metrics sessionTarget/sessionDetail/slideOver");
+  }
+
+  state.auditTarget = "aud-esc.md";
+  state.auditData = { found: true };
+  state.slideOver = { title: "Esc Test", render() {} };
+  (docListeners.keydown || []).forEach((fn) => fn({ key: "Escape" }));
+  if (state.slideOver !== null || state.auditTarget !== "" || state.auditData !== null) {
+    throw new Error("Escape did not clear metrics auditTarget/auditData/slideOver");
+  }
+
+  state.sessionTarget = "s-tab";
+  state.slideOver = { title: "Tab Test", render() {} };
+  const tabBtn = mkNode("button");
+  tabBtn.setAttribute("data-action", "select-tab");
+  tabBtn.setAttribute("data-tab", "live");
+  tabBtn.closest = () => tabBtn;
+  (docListeners.click || []).forEach((fn) => fn({ target: tabBtn }));
+  if (state.slideOver !== null || state.sessionTarget !== "") {
+    throw new Error("select-tab did not clear metrics slideOver/sessionTarget");
   }
 
   console.log(JSON.stringify({ ok: true }));

@@ -56,6 +56,7 @@ UX_GUIDE_FILES: tuple[str, ...] = (
 )
 MCP_APP_URI = "ui://gravity/dashboard.html"
 MCP_APP_MIME = "text/html;profile=mcp-app"
+MCP_HTML_WARN_BYTES = 135_000
 MCP_HTML_MAX_BYTES = 150 * 1024
 MCP_TRAJECTORY_MAX_BYTES = 450_000
 EXPECTED_MCP_TOOLS: frozenset[str] = frozenset({
@@ -77,9 +78,13 @@ SKILL_REQUIRED_SUBCOMMANDS: tuple[str, ...] = (
     "doctor",
     "dashboard",
     "update",
+    "export",
+    "import",
     "help",
 )
 STUDIO_REF_RE = re.compile(r"\bgravity-" + r"studio\b", re.IGNORECASE)
+HTML_EVAL_RE = re.compile(r"\beval\s*\(")
+HTML_INLINE_EVENT_RE = re.compile(r"(?<![.\w$-])on[a-z]+\s*=(?!=)", re.IGNORECASE)
 
 
 def _check_doc_hygiene(doc_path: Path, label: str, report: Report, *, max_bytes: Optional[int] = None) -> None:
@@ -247,7 +252,7 @@ def _run_mcp_dry_run(root: Path, report: Report) -> None:
                 report.error(f"MCP entrypoints incomplets : {ep_types!r}")
         for tool in tools:
             tname = str(tool.get("name") or "")
-            if tname.startswith("gravity_get_"):
+            if tname.startswith("gravity_"):
                 vis = ((tool.get("_meta") or {}).get("ui") or {}).get("visibility")
                 if vis != ["app"]:
                     report.error(f"MCP outil {tname!r} : visibility doit être ['app'], obtenu {vis!r}")
@@ -269,9 +274,27 @@ def _run_mcp_dry_run(root: Path, report: Report) -> None:
             html_bytes = len(html_txt.encode("utf-8"))
             if not html_txt or html_bytes >= MCP_HTML_MAX_BYTES:
                 report.error(f"MCP HTML vide ou >= {MCP_HTML_MAX_BYTES} o ({html_bytes}).")
-            for forbidden in ("innerHTML", "http://", "https://", "window.confirm", "window.alert", "window.prompt"):
+            elif html_bytes > MCP_HTML_WARN_BYTES:
+                report.warn(f"MCP HTML dépasse le budget recommandé de {MCP_HTML_WARN_BYTES} o ({html_bytes} o).")
+            for forbidden in (
+                "innerHTML",
+                "outerHTML",
+                "insertAdjacentHTML",
+                "document.write",
+                "new Function",
+                "javascript:",
+                "http://",
+                "https://",
+                "window.confirm",
+                "window.alert",
+                "window.prompt",
+            ):
                 if forbidden in html_txt:
                     report.error(f"MCP HTML : motif interdit {forbidden!r} détecté (CSP / anti-XSS).")
+            if HTML_EVAL_RE.search(html_txt):
+                report.error("MCP HTML : motif interdit 'eval(' détecté (CSP / anti-XSS).")
+            if m_ev := HTML_INLINE_EVENT_RE.search(html_txt):
+                report.error(f"MCP HTML : gestionnaire inline 'on*=' interdit détecté ({m_ev.group(0)!r}).")
 
         call_res = resps[5].get("result") or {}
         call_bytes = len(json.dumps(call_res, ensure_ascii=False).encode("utf-8"))
