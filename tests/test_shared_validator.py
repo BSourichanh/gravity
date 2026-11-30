@@ -482,6 +482,33 @@ class TestSharedValidator(unittest.TestCase):
             self.assertFalse(sym_res["ok"])
             self.assertIn("Lien symbolique", sym_res["error"])
 
+    def test_utf8_cache_evaluates_distinct_budgets_without_reread_or_duplicates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / "doc.md"
+            content = "x" * 3100
+            _write_lf(doc, content)
+            rep = vc.Report()
+            rep._utf8_cache = {}
+            orig_read_bytes = Path.read_bytes
+            with mock.patch.object(Path, "read_bytes", autospec=True, side_effect=orig_read_bytes) as m_read:
+                p1 = vc.check_utf8_no_bom_lf(doc, "doc.md", rep, max_bytes=6000)
+                self.assertEqual(p1, content.encode("utf-8"))
+                self.assertEqual(rep.errors, [])
+
+                p2 = vc.check_utf8_no_bom_lf(doc, "doc.md", rep, max_bytes=3000)
+                self.assertEqual(p2, content.encode("utf-8"))
+                self.assertEqual(len(rep.errors), 1)
+                self.assertIn("3000", rep.errors[0])
+
+                p3 = vc.check_utf8_no_bom_lf(doc, "doc.md", rep, max_bytes=3000)
+                self.assertEqual(p3, content.encode("utf-8"))
+                self.assertEqual(len(rep.errors), 1)
+                self.assertEqual(m_read.call_count, 1)
+
+            # Non-tuple cache entries are tolerated cleanly
+            rep._utf8_cache[os.path.abspath(os.fspath(doc))] = b"legacy"
+            self.assertEqual(vc.check_utf8_no_bom_lf(doc, "doc.md", rep, max_bytes=1), b"legacy")
+
 
 if __name__ == "__main__":
     unittest.main()
