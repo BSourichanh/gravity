@@ -18,7 +18,7 @@ if str(PLUGIN_ROOT) not in sys.path:
 
 from _shared.signal_bus import publish_signal  # noqa: E402
 from dashboard import api  # noqa: E402
-from dashboard.providers import live_progress, live_provider  # noqa: E402
+from dashboard.providers import live_phases, live_progress, live_provider  # noqa: E402
 
 
 def _clean_env() -> dict[str, str]:
@@ -254,10 +254,14 @@ class TestLivePhases(unittest.TestCase):
             self.assertEqual(by_id["coordinator"]["phase"], "validation")
 
             p_map = {p["id"]: p for p in st1["phases"]}
-            self.assertEqual(p_map["conception"]["agents"], 1)
+            self.assertEqual(p_map["conception"]["agents"], 2)
+            self.assertEqual(p_map["conception"]["useful_tokens"], 950)
+            self.assertEqual(p_map["planification"]["agents"], 1)
+            self.assertEqual(p_map["planification"]["useful_tokens"], 500)
             self.assertEqual(p_map["production"]["agents"], 1)
-            self.assertEqual(p_map["validation"]["agents"], 2)
-            self.assertEqual(sum(p["agents"] for p in st1["phases"]), len(st1["agents"]))
+            self.assertEqual(p_map["production"]["useful_tokens"], 1000)
+            self.assertEqual(p_map["validation"]["agents"], 1)
+            self.assertEqual(p_map["validation"]["useful_tokens"], 300)
             self.assertEqual(sum(p["useful_tokens"] for p in st1["phases"]), st1["summary"]["useful_tokens"])
 
             bytes_first = live_provider.get_live_cache_stats()["bytes_read"]
@@ -324,6 +328,144 @@ class TestLivePhases(unittest.TestCase):
             self.assertLess(encoded_len, live_provider.MAX_PAYLOAD_BYTES)
             self.assertEqual(len(st_big["phases"]), 4)
             self.assertEqual(st_big["current_phase"], "production")
+
+    def test_reused_conversation_start_step_window_and_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _clean_env(), clear=True):
+            tmp_path = Path(tmp)
+            brain, g_home = tmp_path / "brain", tmp_path / "gravity"
+            m_home, wf_home, plugins_root = g_home / "metrics", g_home / "workflow", tmp_path / "plugins"
+            m_home.mkdir(parents=True)
+            wf_home.mkdir(parents=True)
+            _write_wf_spi_plugin(plugins_root)
+            spi_script = """\
+import argparse, json, os, pathlib, sys
+p = argparse.ArgumentParser()
+p.add_argument("--view", default="")
+p.add_argument("--since-signature", default="")
+p.add_argument("--json", action="store_true")
+a = p.parse_args()
+req = json.loads(sys.stdin.read() or "{}")
+ctx = req.get("context") or {}
+m_home = pathlib.Path(ctx.get("metrics_home") or os.environ.get("GRAVITY_METRICS_HOME") or ".")
+if a.view == "live-meta":
+    caps = json.loads((m_home / "captures.json").read_text(encoding="utf-8"))
+    rec = json.loads((m_home / "recorded.json").read_text(encoding="utf-8"))
+    print(json.dumps({"ok": True, "active_captures": caps, "session_meta": {}, "recorded_by_cid": rec, "recent_archived": [], "signature": "lm"}))
+else:
+    print(json.dumps({"available": True, "changed": True, "unchanged": False, "signature": "m", "records": []}))
+"""
+            mod_dir = plugins_root / "gravity-metrics"
+            (mod_dir / "config").mkdir(parents=True)
+            (mod_dir / "scripts").mkdir(parents=True)
+            (mod_dir / "plugin.json").write_text(json.dumps({"name": "gravity-metrics", "displayName": "M", "version": "0.1.0", "description": "M", "logo": "a.svg", "suggestedPrompts": ["1", "2", "3"], "author": {"name": "G"}, "homepage": "https://x", "repository": "https://x.git"}), encoding="utf-8")
+            (mod_dir / "config" / "module.json").write_text(json.dumps({"schema_version": 1, "id": "metrics", "plugin_name": "gravity-metrics", "role": "M", "storage": {"subdir": "metrics"}, "commands": ["/m"], "capabilities": ["spi-1"], "ui": {"mode": "none", "target": "gravity"}, "signals": {"produces": [], "consumes": []}, "dashboard": {"provider_script": "scripts/dashboard_provider.py", "views": ["metrics", "live-meta"], "actions": []}}), encoding="utf-8")
+            (mod_dir / "scripts" / "dashboard_provider.py").write_text(spi_script, encoding="utf-8")
+
+            cid = "11111111-aaaa-bbbb-cccc-000000000001"
+            old_w_cid = "22222222-aaaa-bbbb-cccc-000000000002"
+            old_sub_cid = "33333333-aaaa-bbbb-cccc-000000000003"
+            new_sub_cid = "44444444-aaaa-bbbb-cccc-000000000004"
+
+            _write_jsonl(brain / cid / ".system_generated" / "logs" / "transcript.jsonl", [
+                {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-29T09:00:00Z", "content": "/swarm"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-29T09:01:00Z", "input_tokens": 900, "cache_read_tokens": 2000, "output_tokens": 300, "tool_calls": [{"name": "edit_file", "args": {"Path": "/tmp/gravity/plugin/old.py"}}]},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-29T09:02:00Z", "input_tokens": 200, "cache_read_tokens": 500, "output_tokens": 50, "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 plugin/scripts/validate.py --strict"}}]},
+                {"step_index": 3, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T10:00:01Z", "content": "<USER_REQUEST>/gravity-architect \"nouvelle spec\"</USER_REQUEST>"},
+                {"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:11Z", "input_tokens": 120, "cache_read_tokens": 300, "output_tokens": 40, "tool_calls": [{"name": "ask_question", "args": {"questions": []}}]},
+            ])
+            _write_jsonl(brain / old_w_cid / ".system_generated" / "logs" / "transcript.jsonl", [
+                {"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-29T09:01:10Z", "input_tokens": 500, "output_tokens": 100},
+            ])
+            _write_jsonl(brain / old_sub_cid / ".system_generated" / "logs" / "transcript.jsonl", [
+                {"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-29T09:01:20Z", "input_tokens": 400, "output_tokens": 80},
+            ])
+            _write_jsonl(brain / new_sub_cid / ".system_generated" / "logs" / "transcript.jsonl", [
+                {"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:15Z", "input_tokens": 80, "cache_read_tokens": 100, "output_tokens": 20},
+            ])
+            sg = brain / cid / ".system_generated"
+            (sg / "subagents").mkdir(parents=True)
+            (sg / "swarm").mkdir(parents=True)
+            (sg / "subagents" / f"{old_sub_cid}.json").write_text(json.dumps({"conversationId": old_sub_cid, "spawnStepIndex": 1, "state": "SUBAGENT_STATE_COMPLETED", "subagentDescriptor": {"typeName": "builder", "role": "Old"}}), encoding="utf-8")
+            (sg / "subagents" / f"{new_sub_cid}.json").write_text(json.dumps({"conversationId": new_sub_cid, "spawnStepIndex": 4, "state": "SUBAGENT_STATE_COMPLETED", "subagentDescriptor": {"typeName": "explore", "role": "New Reader"}}), encoding="utf-8")
+            (sg / "swarm" / "members.json").write_text(json.dumps({"title": "Old Wave", "members": {"coordinator": {"conversation_id": cid, "role": "coordinator"}, "old-worker": {"conversation_id": old_w_cid, "role": "worker"}}}), encoding="utf-8")
+            (sg / "swarm" / "plan.json").write_text(json.dumps({"goal": {"title": "Old Goal"}}), encoding="utf-8")
+
+            (m_home / "recorded.json").write_text(json.dumps({cid: {"conversation_id": cid, "label": "Old Label", "status": "archived", "detail_slug": "old-slug", "ended_at": "2026-11-29T09:05:00Z"}}), encoding="utf-8")
+            (m_home / "captures.json").write_text(json.dumps({cid: {"label": "New Run", "project": "gravity", "start_step": 0, "started_at": "2026-11-30T10:00:00Z"}}), encoding="utf-8")
+
+            st_zero = api.get_live_session_state(session_id=cid, gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root])
+            (m_home / "captures.json").write_text(json.dumps({cid: {"label": "New Run", "project": "gravity", "start_step": 3, "started_at": "2026-11-30T10:00:00Z"}}), encoding="utf-8")
+            st_win = api.get_live_session_state(session_id=cid, since_signature=st_zero["signature"], gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root])
+
+            self.assertTrue(st_win["changed"])
+            self.assertNotEqual(st_win["signature"], st_zero["signature"])
+            self.assertEqual(st_win["current_phase"], "conception")
+            self.assertEqual([p["status"] for p in st_win["phases"]], ["active", "pending", "pending", "pending"])
+            self.assertEqual([a["conversation_id"] for a in st_win["agents"]], [cid, new_sub_cid])
+            self.assertEqual(st_win["agents"][1]["spawn_step"], 4)
+            sel = st_win["selected_session"]
+            self.assertEqual((sel["detail_slug"], sel["recorded"], sel["swarm_title"], sel["goal_title"], sel["label"], sel["start_step"]), ("", False, "", "", "New Run", 3))
+            self.assertEqual(st_win["summary"]["useful_tokens"], 260)
+            self.assertTrue(api.get_live_session_state(session_id=cid, since_signature=st_win["signature"], gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root])["unchanged"])
+
+    def test_diagnostic_validation_guard_and_four_phase_ventilation(self) -> None:
+        self.assertEqual(live_phases.classify_user_input_phase({"content": "<USER_REQUEST>/gravity-architect \"analyser bug\"</USER_REQUEST>"}), "conception")
+        self.assertEqual(live_phases.classify_user_input_phase({"content": "/gravity-workflow \"lancer cycle\""}), "conception")
+        self.assertEqual(live_phases.classify_user_input_phase({"content": "/grill-me"}), "conception")
+        self.assertEqual(live_phases.classify_user_input_phase({"content": "/plan"}), "planification")
+        self.assertEqual(live_phases.classify_tool_phase("exit_plan_mode", {}), "planification")
+        self.assertEqual(live_phases.classify_tool_phase("update_steps", {}), "planification")
+        self.assertEqual(live_phases.classify_tool_phase("ask_question", {}), "conception")
+        self.assertEqual(live_phases.classify_tool_phase("run_command", {"CommandLine": "python3 waves.py --check-waves"}), "planification")
+
+        # Anti-jump guard: diagnostic validate.py after exit_plan_mode does NOT jump to validation
+        acc_diag = live_provider._new_transcript_acc()
+        for obj in (
+            {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T10:00:00Z", "content": "<USER_REQUEST>/gravity-architect \"diag\"</USER_REQUEST>"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:05Z", "input_tokens": 100, "output_tokens": 20, "tool_calls": [{"name": "exit_plan_mode", "args": {}}]},
+            {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:10Z", "input_tokens": 150, "output_tokens": 30, "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 plugin/scripts/validate.py --strict"}}]},
+        ):
+            live_provider._apply_transcript_obj(acc_diag, obj, "root-diag")
+        self.assertFalse(acc_diag["phase_signals"]["validation"])
+        self.assertEqual(acc_diag["phase_signals"]["last_phase"], "planification")
+        res_diag = live_progress.resolve_session_phases(
+            None,
+            agents=[live_provider._build_agent_entry(agent_id="root-diag", cid="d1", role="Session racine", type_name="root", status="active", acc=acc_diag, model_hint="m", workspace="gravity", workspace_kind="code", task_title="", depth=0, source="root")],
+            signals=acc_diag["phase_signals"],
+            root_phase_metrics=acc_diag["phase_metrics"],
+        )
+        self.assertEqual(res_diag["current_phase"], "planification")
+        self.assertEqual([p["status"] for p in res_diag["phases"]], ["done", "active", "pending", "pending"])
+
+        # --ack-editorial explicitly unlocks validation even without production
+        acc_ack = live_provider._new_transcript_acc()
+        live_provider._apply_transcript_obj(acc_ack, {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T10:00:00Z", "content": "/gravity-workflow \"editorial\""}, "root-ack")
+        live_provider._apply_transcript_obj(acc_ack, {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:05Z", "input_tokens": 50, "output_tokens": 10, "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 sync_tracking.py --ack-editorial"}}]}, "root-ack")
+        self.assertTrue(acc_ack["phase_signals"]["validation"])
+
+        # Full 4-phase ventilation preserves Conception/Planification tokens & caps duration deltas at 120s
+        acc_full = live_provider._new_transcript_acc()
+        for obj in (
+            {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T10:00:00Z", "content": "/gravity-architect \"feature\""},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:05Z", "input_tokens": 300, "cache_read_tokens": 700, "output_tokens": 100, "tool_calls": [{"name": "ask_question", "args": {}}]},
+            {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:10:05Z", "input_tokens": 200, "cache_read_tokens": 500, "output_tokens": 50, "tool_calls": [{"name": "update_steps", "args": {}}]},
+            {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:10:20Z", "input_tokens": 500, "cache_read_tokens": 1000, "output_tokens": 150, "tool_calls": [{"name": "edit_file", "args": {"Path": "/tmp/gravity/plugin/mod.py"}}]},
+            {"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:10:30Z", "input_tokens": 100, "cache_read_tokens": 400, "output_tokens": 50, "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 -m unittest discover -s tests"}}]},
+        ):
+            live_provider._apply_transcript_obj(acc_full, obj, "root-full")
+        root_ag = live_provider._build_agent_entry(agent_id="root-full", cid="f1", role="Session racine", type_name="root", status="done", acc=acc_full, model_hint="m", workspace="gravity", workspace_kind="code", task_title="", depth=0, source="root")
+        res_full = live_progress.resolve_session_phases(None, agents=[root_ag], signals=acc_full["phase_signals"], root_phase_metrics=acc_full["phase_metrics"])
+        self.assertEqual(res_full["current_phase"], "validation")
+        by_id = {p["id"]: p for p in res_full["phases"]}
+        self.assertEqual((by_id["conception"]["useful_tokens"], by_id["conception"]["duration_s"], by_id["conception"]["agents"]), (400, 5.0, 1))
+        self.assertEqual((by_id["planification"]["useful_tokens"], by_id["planification"]["duration_s"], by_id["planification"]["agents"]), (250, 120.0, 1))
+        self.assertEqual((by_id["production"]["useful_tokens"], by_id["production"]["duration_s"], by_id["production"]["agents"]), (650, 15.0, 1))
+        self.assertEqual((by_id["validation"]["useful_tokens"], by_id["validation"]["duration_s"], by_id["validation"]["agents"]), (150, 10.0, 1))
+        self.assertEqual(sum(p["useful_tokens"] for p in res_full["phases"]), root_ag["useful_tokens"])
+
+        # Backward compatibility when root_phase_metrics=None
+        res_compat = live_progress.build_live_phases(None, agents=[root_ag], signals=acc_full["phase_signals"])
+        self.assertEqual({p["id"]: p["useful_tokens"] for p in res_compat["phases"]}, {"conception": 0, "planification": 0, "production": 0, "validation": 1450})
 
 
 if __name__ == "__main__":

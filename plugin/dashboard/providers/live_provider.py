@@ -20,6 +20,7 @@ from core.registry import resolve_gravity_home
 from dashboard.providers import (
     enforce_payload_budget, normalize_plugin_roots, read_json_ro, short_digest, stat_token, truncate_preview, unchanged_response,
 )
+from dashboard.providers.live_phases import new_phase_metrics, new_phase_signals, update_root_phase_acc
 from dashboard.providers.live_progress import (
     build_live_phases, build_live_progress, classify_agent_phase, collect_descendant_sig_tokens,
     collect_wf_refs_from_obj, discover_live_tree, find_cycle_root_overrides, normalize_phase_id,
@@ -37,21 +38,9 @@ _REPO_MARKER_RE = re.compile(
 )
 _CMD_CD_RE = re.compile(r"(?:^|[;&|]\s*)(?:cd|git\s+-C)\s+[\"']?([^\s\"';&|]+)", re.IGNORECASE)
 _UUID_LIKE_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F-]{12,}$|^[A-Za-z0-9._-]{4,80}$")
-_WRITE_TOOLS: frozenset[str] = frozenset({
-    "edit_file", "write_file", "replace_file_content", "multi_replace_file_content", "write_to_file",
-})
-_VALIDATION_DOC_BASENAMES: frozenset[str] = frozenset({"changelog.md", "ecosystem.md", "roadmap.md"})
-_VALIDATION_CMD_RE = re.compile(
-    r"\b(?:validate\.py|audit_ecosystem\.py|sync_shared\.py|ecosystem_install\.py|test_unit\.py|unittest|pytest|cargo\s+test|npm\s+test)\b"
-    r"|sync_tracking\.py[^\n]*--ack-editorial",
-    re.IGNORECASE,
-)
-_PLAN_CMD_RE = re.compile(r"\bwaves\.py\b", re.IGNORECASE)
-_PLAN_PROMPT_RE = re.compile(r"^/(?:plan(?::[a-z0-9_-]+)?|gravity-architect(?::gravity-architect)?\s+(?:handoff|tasks|plan))\b", re.IGNORECASE)
-_CONCEPTION_PROMPT_RE = re.compile(r"^/(?:grill-me(?::[a-z0-9_-]+)?|gravity-architect(?::gravity-architect)?\s+(?:spec|conception|research))\b", re.IGNORECASE)
-_USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL | re.IGNORECASE)
 
 _TRANSCRIPT_CACHE: dict[str, dict[str, Any]] = {}
+_WINDOW_TRANSCRIPT_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
 _BOARD_CACHE: dict[str, dict[str, Any]] = {}
 _JSON_CACHE: dict[str, dict[str, Any]] = {}
 _WF_CHILD_CACHE: dict[str, tuple[Any, ...]] = {}
@@ -60,7 +49,7 @@ _CACHE_STATS: dict[str, int] = {"bytes_read": 0, "incremental_reads": 0, "full_r
 
 def reset_live_cache() -> None:
     """Clear in-memory incremental caches and counters."""
-    for cache in (_TRANSCRIPT_CACHE, _BOARD_CACHE, _JSON_CACHE, _WF_CHILD_CACHE):
+    for cache in (_TRANSCRIPT_CACHE, _WINDOW_TRANSCRIPT_CACHE, _BOARD_CACHE, _JSON_CACHE, _WF_CHILD_CACHE):
         cache.clear()
     for k in _CACHE_STATS:
         _CACHE_STATS[k] = 0
@@ -150,68 +139,8 @@ def _new_transcript_acc() -> dict[str, Any]:
         "last_non_sys_type": "", "last_non_sys_status": "", "last_non_sys_shell_nonzero": False,
         "last_planner_status": "", "last_planner_has_tools": False, "last_planner_terminal_tool": "",
         "trailing_after_planner_count": 0, "trailing_after_planner_all_clean_generic": False, "wf_child_refs": {},
-        "phase_signals": {"conception": False, "planification": False, "production": False, "validation": False, "last_phase": "", "has_session": False},
+        "phase_signals": new_phase_signals(), "phase_metrics": new_phase_metrics(), "has_swarm_activity": False,
     }
-
-
-def _record_phase_signal(acc: dict[str, Any], phase: str) -> None:
-    if phase in ("conception", "planification", "production", "validation"):
-        ps = acc.setdefault("phase_signals", {"conception": False, "planification": False, "production": False, "validation": False, "last_phase": "", "has_session": False})
-        ps[phase] = True
-        ps["last_phase"] = phase
-
-
-def _classify_write_phase(raw_path: str) -> str:
-    norm = strip_file_uri(raw_path).replace("\\", "/").strip().lower()
-    if not norm:
-        return ""
-    if "/specs/" in norm or norm.startswith("specs/"):
-        return "conception"
-    if "/tasks/" in norm or norm.startswith("tasks/"):
-        return "planification"
-    base = norm.rsplit("/", 1)[-1]
-    if base in _VALIDATION_DOC_BASENAMES or any(seg in norm for seg in ("/audits/", "/docs/", "/tracking/")) or norm.startswith(("audits/", "docs/", "tracking/")):
-        return "validation"
-    return "production"
-
-
-def _classify_tool_phase(name: str, args: Any) -> str:
-    lname = name.lower()
-    if lname in _WRITE_TOOLS and isinstance(args, dict):
-        for k in ("Path", "path", "TargetFile", "file_path"):
-            val = args.get(k)
-            if isinstance(val, str) and val.strip():
-                return _classify_write_phase(val)
-        return "production"
-    if lname in ("run_command", "execute_command") and isinstance(args, dict):
-        cmd = str(args.get("CommandLine") or args.get("command") or "")
-        if _VALIDATION_CMD_RE.search(cmd):
-            return "validation"
-        if _PLAN_CMD_RE.search(cmd):
-            return "planification"
-        return ""
-    if lname == "update_steps":
-        return "planification"
-    if lname == "ask_question":
-        return "conception"
-    if lname in ("swarm", "run_workflow"):
-        return "production"
-    return ""
-
-
-def _classify_user_input_phase(obj: dict[str, Any]) -> str:
-    raw = str(obj.get("content") or "").strip()
-    if not raw or "<SYSTEM_MESSAGE>" in raw:
-        return ""
-    req_m = _USER_REQ_RE.search(raw)
-    text = (req_m.group(1) if req_m else raw).strip()
-    if _PLAN_PROMPT_RE.match(text):
-        return "planification"
-    if _CONCEPTION_PROMPT_RE.match(text):
-        return "conception"
-    if text.lower().startswith("/swarm"):
-        return "production"
-    return ""
 
 
 def _extract_tool_paths(name: str, args: Any, acc: dict[str, Any]) -> None:
@@ -235,7 +164,7 @@ def _extract_tool_paths(name: str, args: Any, acc: dict[str, Any]) -> None:
 
 
 def _apply_transcript_obj(acc: dict[str, Any], obj: dict[str, Any], agent_id: str, *, parent_cid: str = "") -> None:
-    acc["phase_signals"]["has_session"] = True
+    prev_ts = acc["last_ts"]
     ts = str(obj.get("created_at") or "").strip()
     if ts:
         acc["first_ts"], acc["last_ts"] = acc["first_ts"] or ts, ts
@@ -244,8 +173,7 @@ def _apply_transcript_obj(acc: dict[str, Any], obj: dict[str, Any], agent_id: st
     if clean_step is not None:
         acc["last_step_index"] = max(acc["last_step_index"], clean_step)
     step_type, status = str(obj.get("type") or "").strip(), str(obj.get("status") or "").strip()
-    if step_type == "USER_INPUT":
-        _record_phase_signal(acc, _classify_user_input_phase(obj))
+    update_root_phase_acc(acc, obj, prev_ts=prev_ts, cur_ts=ts)
     status_up = status.upper()
     if status:
         acc["last_status"] = status
@@ -276,10 +204,39 @@ def _apply_transcript_obj(acc: dict[str, Any], obj: dict[str, Any], agent_id: st
                 tname = str(tc["name"]).strip()
                 acc["tool_calls"] += 1; acc["last_tool"] = tname
                 _extract_tool_paths(tname, tc.get("args"), acc)
-                _record_phase_signal(acc, _classify_tool_phase(tname, tc.get("args")))
                 acc["recent_events"].append({"ts": ts, "agent_id": agent_id, "kind": "tool", "name": tname, "detail": truncate_preview(json.dumps(tc.get("args") or {}, ensure_ascii=False), 120)})
     if len(acc["recent_events"]) > MAX_AGENT_EVENTS:
         acc["recent_events"] = acc["recent_events"][-MAX_AGENT_EVENTS:]
+
+
+def _read_windowed_transcript(
+    path: Path, agent_id: str, *, parent_cid: str, start_step: int, started_at: str = "",
+) -> dict[str, Any]:
+    if start_step <= 0:
+        return _read_jsonl_incremental(path, _TRANSCRIPT_CACHE, _new_transcript_acc, lambda a, o: _apply_transcript_obj(a, o, agent_id, parent_cid=parent_cid))
+    cache_key = (str(path), start_step)
+    sub_cache = _WINDOW_TRANSCRIPT_CACHE.get(cache_key)
+    if sub_cache is None:
+        sub_cache = {}
+        _cache_put(_WINDOW_TRANSCRIPT_CACHE, cache_key, sub_cache)
+    else:
+        _WINDOW_TRANSCRIPT_CACHE[cache_key] = _WINDOW_TRANSCRIPT_CACHE.pop(cache_key)
+    win_dt = parse_iso_ts(started_at) if started_at else None
+
+    def _apply_win(acc: dict[str, Any], obj: dict[str, Any]) -> None:
+        step_idx = obj.get("step_index")
+        if isinstance(step_idx, int) and not isinstance(step_idx, bool):
+            if step_idx < start_step:
+                return
+        elif win_dt is not None:
+            dt = parse_iso_ts(obj.get("created_at"))
+            if dt is not None and dt < win_dt:
+                return
+        elif acc["last_step_index"] < start_step:
+            return
+        _apply_transcript_obj(acc, obj, agent_id, parent_cid=parent_cid)
+
+    return _read_jsonl_incremental(path, sub_cache, _new_transcript_acc, _apply_win)
 
 
 def _read_board_events(board_jsonl: Path, board_json: Path) -> list[dict[str, Any]]:
@@ -662,8 +619,12 @@ def get_live_session_state(
     sel_rec = (recorded_by_cid.get(sel_cid_str) or {}) if (selected is not None and isinstance(recorded_by_cid.get(sel_cid_str), dict)) else {}
     sel_meta = (session_meta.get(sel_cid_str) or {}) if selected is not None else {}
     sel_cap = active_captures.get(sel_cid_str) if selected is not None else None
+    raw_ss = (sel_cap or {}).get("start_step")
+    window_start_step = raw_ss if (isinstance(raw_ss, int) and not isinstance(raw_ss, bool) and raw_ss > 0) else 0
+    window_started_at = str((sel_cap or {}).get("started_at") or "").strip() if sel_cap is not None else ""
+    is_reused_capture = sel_cap is not None and (window_start_step > 0 or bool(sel_rec))
     root_cwd = str(sel_meta.get("cwd") or "").strip() if selected is not None else ""
-    root_ws = str((sel_cap or {}).get("project") or sel_rec.get("project") or sel_meta.get("project") or _normalize_repo_name(root_cwd) or "workspace") if selected is not None else ""
+    root_ws = str((sel_cap or {}).get("project") or ("" if is_reused_capture else sel_rec.get("project")) or sel_meta.get("project") or _normalize_repo_name(root_cwd) or "workspace") if selected is not None else ""
     effective_ws = ws.strip() or (root_cwd or (root_ws if root_ws and root_ws != "workspace" else ""))
 
     now_s = datetime.now(timezone.utc).timestamp()
@@ -685,7 +646,8 @@ def get_live_session_state(
     wf_slim["progress"], wf_slim["progress_detail"], wf_slim["is_active"] = progress_info["label"], progress_info, str(wf_slim.get("stage") or "").strip().lower() not in ("", "idle")
 
     sig_parts: list[Any] = [
-        str(b_dir), q_cid, sel_cid_str, bool(selected and selected.get("archive_only")), bool(include_events), live_meta_sig, archived_sig_tokens,
+        str(b_dir), q_cid, sel_cid_str, window_start_step, window_started_at,
+        bool(selected and selected.get("archive_only")), bool(include_events), live_meta_sig, archived_sig_tokens,
         wf_state.get("signature", ""), wf_state.get("stage", ""), progress_info["label"], json.dumps(wf_state.get("nodes") or {}, sort_keys=True),
         json.dumps(architect_state or {}, sort_keys=True) if architect_state else "", "phases_v2",
         [(r["cid"], r["mtime_ns"], bool(r.get("archived")), bool(r.get("archive_only"))) for r in roots],
@@ -703,20 +665,21 @@ def get_live_session_state(
     if since_signature and since_signature == sig:
         return unchanged_response(sig)
 
-    sessions_list = [
-        {
+    sessions_list = []
+    for r in roots:
+        cap_r = active_captures.get(r["cid"])
+        rec_r = {} if (cap_r is not None and not r.get("archived")) else (recorded_by_cid.get(r["cid"]) or r.get("rec_meta") or {})
+        sessions_list.append({
             "conversation_id": r["cid"],
-            "label": str((active_captures.get(r["cid"]) or {}).get("label") or (recorded_by_cid.get(r["cid"]) or r.get("rec_meta") or {}).get("label") or f"session-{r['cid'][:8]}"),
-            "project": str((active_captures.get(r["cid"]) or {}).get("project") or (recorded_by_cid.get(r["cid"]) or r.get("rec_meta") or {}).get("project") or (session_meta.get(r["cid"]) or {}).get("project") or _normalize_repo_name(str((session_meta.get(r["cid"]) or {}).get("cwd") or ""))),
+            "label": str((cap_r or {}).get("label") or rec_r.get("label") or f"session-{r['cid'][:8]}"),
+            "project": str((cap_r or {}).get("project") or rec_r.get("project") or (session_meta.get(r["cid"]) or {}).get("project") or _normalize_repo_name(str((session_meta.get(r["cid"]) or {}).get("cwd") or ""))),
             "captured": r["cid"] in active_captures, "archived": bool(r.get("archived")),
-            "recorded": bool(r["cid"] in recorded_by_cid or r.get("archived") or r.get("archive_only")),
-            "detail_slug": str((recorded_by_cid.get(r["cid"]) or r.get("rec_meta") or {}).get("detail_slug") or ""),
+            "recorded": bool(rec_r or r.get("archived") or r.get("archive_only")),
+            "detail_slug": str(rec_r.get("detail_slug") or ""),
             "archive_only": bool(r.get("archive_only")), "is_live": not bool(r.get("archived")) and not bool(r.get("archive_only")),
             "category": str(r.get("category") or ("archived" if r.get("archived") else ("active" if r["cid"] in active_captures else "recent"))),
-            "updated_at": str((active_captures.get(r["cid"]) or {}).get("updated_at") or (recorded_by_cid.get(r["cid"]) or r.get("rec_meta") or {}).get("archived_at") or (recorded_by_cid.get(r["cid"]) or r.get("rec_meta") or {}).get("ended_at") or (session_meta.get(r["cid"]) or {}).get("updated_at") or (datetime.fromtimestamp(r["mtime_ns"] / 1e9, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if r["mtime_ns"] else "")),
-        }
-        for r in roots
-    ]
+            "updated_at": str((cap_r or {}).get("updated_at") or rec_r.get("archived_at") or rec_r.get("ended_at") or (session_meta.get(r["cid"]) or {}).get("updated_at") or (datetime.fromtimestamp(r["mtime_ns"] / 1e9, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if r["mtime_ns"] else "")),
+        })
     if selected is None:
         empty_phases = build_live_phases(wf_state, architect_state=architect_state)
         resp = {"changed": True, "unchanged": False, "signature": sig, "available": False, "brain_dir": str(b_dir), "sessions": sessions_list, "selected_session": None, "session_started_at": "", "session_last_ts": "", "agents": [], "recent_events": [], "summary": {"total_agents": 0, "active_agents": 0, "waiting_agents": 0, "done_agents": 0, "error_agents": 0, "session_started_at": "", "session_last_ts": ""}, "workflow": wf_slim, "phases": empty_phases["phases"], "current_phase": empty_phases["current_phase"]}
@@ -735,9 +698,22 @@ def get_live_session_state(
     goal_title = str((plan_raw.get("goal") or {}).get("title") or "").strip() if isinstance(plan_raw, dict) and isinstance(plan_raw.get("goal"), dict) else ""
     coord_member = members_map.get("coordinator")
     root_aid = "coordinator" if coord_member is not None else f"root-{sel_cid[:8]}"
-    root_acc = _read_jsonl_incremental(sg / "logs" / "transcript.jsonl", _TRANSCRIPT_CACHE, _new_transcript_acc, lambda a, o: _apply_transcript_obj(a, o, root_aid, parent_cid=sel_cid))
+    root_acc = _read_windowed_transcript(sg / "logs" / "transcript.jsonl", root_aid, parent_cid=sel_cid, start_step=window_start_step, started_at=window_started_at)
+    has_new_swarm = bool(root_acc.get("has_swarm_activity"))
+    if not has_new_swarm and window_started_at and members_map:
+        win_dt = parse_iso_ts(window_started_at)
+        if win_dt is not None:
+            has_new_swarm = any(
+                (m_dt := parse_iso_ts(_read_first_transcript_ts(b_dir, mcid))) is not None and m_dt >= win_dt
+                for m_name, m_info in members_map.items()
+                if m_name != "coordinator" and (mcid := str(m_info.get("conversation_id") or "").strip()) and mcid != sel_cid
+            )
+    if is_reused_capture and not has_new_swarm:
+        swarm_title, goal_title, members_map, plan_tasks, coord_member = "", "", {}, {}, None
+        root_aid = f"root-{sel_cid[:8]}"
     r_ws, r_kind = _resolve_agent_workspace(root_acc, uris=[], meta_cwd=root_cwd, root_ws=root_ws, root_parent=root_parent)
     is_arch = bool(selected.get("archived"))
+    tree_started_at = window_started_at if (window_start_step > 0 or is_reused_capture) else ""
     agents, all_events = discover_live_tree(
         b_dir, sel_cid, root_aid=root_aid, root_role="Coordinator" if coord_member else "Session racine",
         root_type="coordinator" if coord_member else "root", root_acc=root_acc, coord_member=coord_member,
@@ -747,24 +723,32 @@ def get_live_session_state(
         collect_wf_file_fn=lambda p, pcid, is_msg: _collect_wf_children_from_file(p, pcid, is_msg_json=is_msg),
         read_transcript_fn=lambda c_cid, c_aid: _read_jsonl_incremental(b_dir / c_cid / ".system_generated" / "logs" / "transcript.jsonl", _TRANSCRIPT_CACHE, _new_transcript_acc, lambda a, o, _id=c_aid, _cid=c_cid: _apply_transcript_obj(a, o, _id, parent_cid=_cid)),
         resolve_ws_fn=_resolve_agent_workspace, build_entry_fn=_build_agent_entry, include_events=include_events,
+        window_start_step=window_start_step, window_started_at=tree_started_at,
     )
     root_signals = {**(root_acc.get("phase_signals") or {}), "has_session": True}
-    phases_info = resolve_session_phases(wf_state, architect_state=architect_state, agents=agents, signals=root_signals, is_archived=is_arch)
+    phases_info = resolve_session_phases(
+        wf_state, architect_state=architect_state, agents=agents, signals=root_signals,
+        is_archived=is_arch, root_phase_metrics=root_acc.get("phase_metrics"),
+    )
     if include_events:
-        all_events = sorted([*all_events, *_read_board_events(sg / "swarm" / "board.jsonl", sg / "swarm" / "board.json")], key=lambda ev: str(ev.get("ts") or ""), reverse=True)[:MAX_RECENT_EVENTS]
+        if is_reused_capture and not has_new_swarm:
+            all_events = [dict(ev, agent_id=root_aid) if ev.get("agent_id") == "coordinator" else ev for ev in all_events]
+        else:
+            all_events = [*all_events, *_read_board_events(sg / "swarm" / "board.jsonl", sg / "swarm" / "board.json")]
+        all_events = sorted(all_events, key=lambda ev: str(ev.get("ts") or ""), reverse=True)[:MAX_RECENT_EVENTS]
 
     sc, tot_in, tot_cache = Counter(a["status"] for a in agents), sum(a["useful_tokens"] for a in agents), sum(a["cache_read_tokens"] for a in agents)
     start_ts_list, last_ts_list = [str(a["started_at"]) for a in agents if a.get("started_at")], [str(a["last_ts"]) for a in agents if a.get("last_ts")]
     session_started_at = min(start_ts_list, key=lambda s: (parse_iso_ts(s) or datetime.max.replace(tzinfo=timezone.utc), s)) if start_ts_list else root_acc["first_ts"]
     session_last_ts = max(last_ts_list, key=lambda s: (parse_iso_ts(s) or datetime.min.replace(tzinfo=timezone.utc), s)) if last_ts_list else root_acc["last_ts"]
-    sel_updated_at = str((sel_cap or {}).get("updated_at") or sel_rec.get("archived_at") or sel_rec.get("ended_at") or sel_meta.get("updated_at") or session_last_ts or "")
+    sel_updated_at = str((sel_cap or {}).get("updated_at") or ("" if is_reused_capture else (sel_rec.get("archived_at") or sel_rec.get("ended_at"))) or sel_meta.get("updated_at") or session_last_ts or "")
     payload: dict[str, Any] = {
         "changed": True, "unchanged": False, "signature": sig, "available": True, "archive_only": False, "brain_dir": str(b_dir), "sessions": sessions_list,
         "session_started_at": session_started_at, "session_last_ts": session_last_ts,
         "selected_session": {
-            "conversation_id": sel_cid, "label": str((sel_cap or {}).get("label") or sel_rec.get("label") or swarm_title or goal_title or f"session-{sel_cid[:8]}"),
-            "project": root_ws, "workspace_kind": r_kind, "captured": sel_cap is not None, "archived": is_arch, "recorded": bool(sel_rec or is_arch),
-            "detail_slug": str(sel_rec.get("detail_slug") or ""), "is_live": not is_arch, "archive_only": False,
+            "conversation_id": sel_cid, "label": str((sel_cap or {}).get("label") or ("" if is_reused_capture else sel_rec.get("label")) or swarm_title or goal_title or f"session-{sel_cid[:8]}"),
+            "project": root_ws, "workspace_kind": r_kind, "captured": sel_cap is not None, "archived": is_arch, "recorded": bool((not is_reused_capture and sel_rec) or is_arch),
+            "detail_slug": "" if is_reused_capture else str(sel_rec.get("detail_slug") or ""), "is_live": not is_arch, "archive_only": False,
             "category": str(selected.get("category") or ("archived" if is_arch else ("active" if sel_cap is not None else "recent"))),
             "updated_at": sel_updated_at, "start_step": (sel_cap or {}).get("start_step"), "swarm_title": swarm_title, "goal_title": goal_title,
             "last_step_index": root_acc["last_step_index"], "started_at": session_started_at, "session_started_at": session_started_at,

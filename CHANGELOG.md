@@ -6,6 +6,11 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 ## [Unreleased]
 
 ### Added
+- **[TASK-UX-10] Fenêtrage `start_step` & ventilation 4 phases Live (`SPEC-UX-03`) :**
+  - `plugin/dashboard/providers/live_phases.py` *(nouveau module pur)* : extraction et enrichissement de `classify_write_phase`, `classify_tool_phase` (`exit_plan_mode`, `update_steps`, `ask_question`, `waves.py`), `classify_user_input_phase` (`/gravity-architect <instruction libre>`, `/gravity-workflow <instruction>`, `/grill-me`, `/plan`), `update_root_phase_acc` (ventilation incrémentale par step avec delta `duration_s` capé à `120s` et garde-fou anti-saut `validation` tant que `production` non atteinte sauf `--ack-editorial`) et `apply_phase_buckets`.
+  - `plugin/dashboard/providers/live_provider.py` : lecture fenêtrée du transcript racine sur `step_index >= window_start_step` (cache incrémental dédié sans casser le cache à `start_step == 0`), inclusion de `window_start_step`/`window_started_at` dans `sig_parts`, isolement de `detail_slug`/`recorded`/`swarm_title`/`goal_title`/board lors d'une nouvelle capture sur conversation réutilisée, et propagation de `root_phase_metrics`.
+  - `plugin/dashboard/providers/live_progress.py` : extraction de `spawnStepIndex` dans `_discover_node_children`, filtrage des enfants directs antérieurs à `window_start_step`/`window_started_at` dans `discover_live_tree`, et ventilation par phase des métriques root dans `build_live_phases`/`resolve_session_phases` (100 % rétrocompatible si `root_phase_metrics=None`).
+  - Mise à jour et extension de `tests/test_live_phases.py`.
 - **[TASK-UX-09] UX sélecteur `<optgroup>`, anti-fermeture, slide-over fiable & pagination (`SPEC-UX-02`) :**
   - `plugin/mcp/ui/views_js.py` : compaction ciblée sans changement fonctionnel (~6 KiB récupérés) maintenant le bundle HTML complet strictement `< 153 600` octets (`150 KiB`).
   - `plugin/mcp/ui/styles.py` : ajout des styles compacts `.archive-banner`, `.btn-reset-session`, `.pagination-bar` et contrainte largeur `#g-live-session`.
