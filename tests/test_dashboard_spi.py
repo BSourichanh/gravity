@@ -427,6 +427,95 @@ class TestDashboardSpiInvocation(unittest.TestCase):
         self.assertIn("available", live_fb)
         self.assertIn("agents", live_fb)
 
+    def test_empty_views_fail_closed_isolated_env_cache_and_protected_budget_keys(self) -> None:
+        spi.reset_spi_cache()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            g_home = tmp_path / "gravity-home"
+            fake_home = tmp_path / "fake-home"
+            fake_home.mkdir()
+            plugins_root = tmp_path / "plugins"
+
+            # 1) views == [] must fail closed without launching subprocess
+            sentinel = tmp_path / "empty_views_executed.flag"
+            _write_spi_plugin(
+                plugins_root,
+                mod_id="emptyv",
+                plugin_name="gravity-emptyv",
+                script_body=f"import pathlib\npathlib.Path({str(sentinel)!r}).write_text('RUN', encoding='utf-8')\n",
+                views=[],
+                actions=[],
+            )
+            res_empty = spi.invoke_dashboard_provider("emptyv", view="any", gravity_home=g_home, plugin_roots=[plugins_root])
+            self.assertFalse(res_empty["available"])
+            self.assertTrue(res_empty["spi_fallback"])
+            self.assertFalse(sentinel.exists())
+
+            # 2) Isolated gravity_home / home_dir strips GRAVITY_*_HOME and GRAVITY_AUDITS_DIR
+            env_probe_script = (
+                "import json, os\n"
+                "print(json.dumps({'available': True, 'changed': True, 'unchanged': False, "
+                "'g_home': os.environ.get('GRAVITY_HOME', ''), "
+                "'g_met': os.environ.get('GRAVITY_METRICS_HOME', ''), "
+                "'g_wf': os.environ.get('GRAVITY_WORKFLOW_HOME', ''), "
+                "'g_aud': os.environ.get('GRAVITY_AUDITS_DIR', '')}))\n"
+            )
+            _write_spi_plugin(
+                plugins_root,
+                mod_id="envprobe",
+                plugin_name="gravity-envprobe",
+                script_body=env_probe_script,
+                views=["envprobe"],
+                actions=[],
+            )
+            polluted = {
+                **_clean_env(),
+                "GRAVITY_METRICS_HOME": "/host/leak/metrics",
+                "GRAVITY_WORKFLOW_HOME": "/host/leak/workflow",
+                "GRAVITY_AUDITS_DIR": "/host/leak/audits",
+            }
+            with mock.patch.dict(os.environ, polluted, clear=True):
+                res_iso = spi.invoke_dashboard_provider(
+                    "envprobe", view="envprobe", gravity_home=g_home, home_dir=fake_home, plugin_roots=[plugins_root]
+                )
+            self.assertTrue(res_iso["available"])
+            self.assertEqual(res_iso["g_home"], str(g_home.resolve()))
+            self.assertEqual(res_iso["g_met"], "")
+            self.assertEqual(res_iso["g_wf"], "")
+            self.assertEqual(res_iso["g_aud"], "")
+
+            # 3) Budget enforcement keeps phases / cycle_phases / warnings / ateliers intact
+            _write_spi_plugin(
+                plugins_root,
+                mod_id="prot",
+                plugin_name="gravity-prot",
+                script_body=(
+                    "import json\n"
+                    "print(json.dumps({'available': True, "
+                    "'records': [{'blob': 'x' * 4000} for _ in range(150)], "
+                    "'phases': [{'id': 'conception'}], 'cycle_phases': [{'id': 'production'}], "
+                    "'warnings': ['keep-warn'], 'ateliers': [{'id': 'a1'}]}))\n"
+                ),
+                views=["prot"],
+                actions=[],
+            )
+            res_prot = spi.invoke_dashboard_provider("prot", view="prot", gravity_home=g_home, plugin_roots=[plugins_root])
+            self.assertTrue(res_prot["truncated"])
+            self.assertLess(len(json.dumps(res_prot, ensure_ascii=False).encode("utf-8")), spi.MAX_PAYLOAD_BYTES)
+            self.assertEqual(res_prot["phases"], [{"id": "conception"}])
+            self.assertEqual(res_prot["cycle_phases"], [{"id": "production"}])
+            self.assertEqual(res_prot["warnings"], ["keep-warn"])
+            self.assertEqual(res_prot["ateliers"], [{"id": "a1"}])
+
+            # 4) resolve_dashboard_provider caches by stat_token
+            from dashboard.providers import load_modules_snapshot_ro
+            spi.reset_spi_cache()
+            with mock.patch("dashboard.providers.spi.load_modules_snapshot_ro", wraps=load_modules_snapshot_ro) as spy_load:
+                r1 = spi.resolve_dashboard_provider("prot", gravity_home=g_home, plugin_roots=[plugins_root])
+                r2 = spi.resolve_dashboard_provider("prot", gravity_home=g_home, plugin_roots=[plugins_root])
+                self.assertTrue(r1["ok"] and r2["ok"])
+                self.assertEqual(spy_load.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1280,6 +1280,103 @@ elif a.view == "audit-detail":
             self.assertFalse(api.read_metrics_audit("code/secret.md", gravity_home=g_home, audits_dirs=[audits_agents])["found"])
             self.assertFalse(api.read_metrics_audit("audits/code/secret.md", gravity_home=g_home, audits_dirs=[audits_agents])["found"])
 
+    def test_cache_hit_pct_start_step_none_temporal_bucket_and_multilevel_archive_only(self) -> None:
+        live_provider.reset_live_cache()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _clean_env(), clear=True):
+            tmp_path = Path(tmp)
+            brain = tmp_path / "brain"
+            g_home = tmp_path / "gravity"
+            m_home = g_home / "metrics"
+            wf_home = g_home / "workflow"
+            plugins_root = tmp_path / "plugins"
+            m_home.mkdir(parents=True)
+            wf_home.mkdir(parents=True)
+
+            # 1) summary.cache_hit_pct uses input_tokens + cache_read_tokens (ignoring output_tokens)
+            cid_hit = "11111111-1111-1111-1111-111111111111"
+            _write_jsonl(
+                brain / cid_hit / ".system_generated" / "logs" / "transcript.jsonl",
+                [{
+                    "step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-25T10:00:00Z",
+                    "input_tokens": 1000, "output_tokens": 2000, "cache_read_tokens": 3000,
+                }],
+            )
+            st_hit = api.get_live_session_state(session_id=cid_hit, gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home)
+            self.assertEqual(st_hit["summary"]["useful_tokens"], 3000)
+            self.assertEqual(st_hit["summary"]["cache_hit_pct"], 75.0)
+            self.assertEqual(st_hit["agents"][0]["cache_hit_pct"], 75.0)
+
+            # 2) start_step=None on reused capture isolates old steps using started_at
+            cid_reuse = "22222222-2222-2222-2222-222222222222"
+            _write_jsonl(
+                brain / cid_reuse / ".system_generated" / "logs" / "transcript.jsonl",
+                [
+                    {"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-29T08:00:00Z", "input_tokens": 5000, "output_tokens": 500, "cache_read_tokens": 0},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:05:00Z", "input_tokens": 200, "output_tokens": 50, "cache_read_tokens": 200},
+                ],
+            )
+            reuse_spi = """\
+import argparse, json, os, pathlib, sys
+p = argparse.ArgumentParser()
+p.add_argument("--view", default="")
+p.add_argument("--since-signature", default="")
+p.add_argument("--json", action="store_true")
+a = p.parse_args()
+req = json.loads(sys.stdin.read() or "{}")
+m_home = pathlib.Path((req.get("context") or {}).get("metrics_home") or ".")
+if a.view == "live-meta":
+    caps = json.loads((m_home / "caps.json").read_text(encoding="utf-8")) if (m_home / "caps.json").is_file() else {}
+    rec = json.loads((m_home / "rec.json").read_text(encoding="utf-8")) if (m_home / "rec.json").is_file() else {}
+    print(json.dumps({"ok": True, "active_captures": caps, "session_meta": {}, "recorded_by_cid": rec, "recent_archived": [], "signature": "lm-r"}))
+elif a.view == "session-detail":
+    print(json.dumps({
+        "found": True, "conversation_id": "33333333-3333-3333-3333-333333333333", "label": "Arch Multi",
+        "detail": {"project": "gravity", "agents": [
+            {"conversation_id": "33333333-3333-3333-3333-333333333333", "agent_id": "coordinator", "type_name": "coordinator", "depth": 0, "input_tokens": 1000, "output_tokens": 1000, "cache_read_tokens": 3000},
+            {"conversation_id": "44444444-4444-4444-4444-444444444444", "agent_id": "w1", "parent_id": "coordinator", "depth": 1, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0},
+            {"conversation_id": "55555555-5555-5555-5555-555555555555", "agent_id": "helper-1", "parent_id": "w1", "depth": 2, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0},
+        ]},
+    }))
+else:
+    print(json.dumps({"available": True, "changed": True, "unchanged": False, "signature": "m", "records": []}))
+"""
+            _write_spi_plugin(plugins_root, mod_id="metrics", plugin_name="gravity-metrics", script_body=reuse_spi, views=["metrics", "live-meta", "session-detail"], actions=[])
+            (m_home / "rec.json").write_text(json.dumps({cid_reuse: {"conversation_id": cid_reuse, "label": "Old", "status": "archived", "ended_at": "2026-11-29T09:00:00Z"}}), encoding="utf-8")
+            (m_home / "caps.json").write_text(json.dumps({cid_reuse: {"label": "Reuse", "project": "gravity", "start_step": None, "started_at": "2026-11-30T10:00:00Z"}}), encoding="utf-8")
+            st_reuse = api.get_live_session_state(session_id=cid_reuse, gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root])
+            self.assertEqual(st_reuse["summary"]["useful_tokens"], 250)
+            self.assertEqual(st_reuse["summary"]["cache_hit_pct"], 50.0)
+
+            # 3) Multi-level archive_only resolves parent_id by agent_id as well as conversation_id
+            st_arch = api.get_live_session_state(session_id="33333333-3333-3333-3333-333333333333", gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root])
+            self.assertTrue(st_arch["archive_only"])
+            self.assertEqual(st_arch["summary"]["cache_hit_pct"], 75.0)
+            arch_by_id = {a["id"]: a for a in st_arch["agents"]}
+            self.assertEqual(arch_by_id["w1"]["parent_id"], "coordinator")
+            self.assertEqual(arch_by_id["helper-1"]["parent_id"], "w1")
+            self.assertEqual(arch_by_id["w1"]["children_count"], 1)
+
+            # 4) Temporal bucket invalidates signature when active agent ages past 300s -> waiting
+            t_base = datetime(2026, 11, 30, 12, 0, 0, tzinfo=timezone.utc)
+            cid_t = "66666666-6666-6666-6666-666666666666"
+            _write_jsonl(
+                brain / cid_t / ".system_generated" / "logs" / "transcript.jsonl",
+                [{"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T11:59:50Z", "tool_calls": [{"name": "read_file", "args": {"Path": "a.py"}}]}],
+            )
+            fake_now = [t_base]
+            with (
+                mock.patch("dashboard.providers.live_provider.datetime", wraps=datetime) as dt_prov,
+                mock.patch("dashboard.providers.live_progress.datetime", wraps=datetime) as dt_prog,
+            ):
+                dt_prov.now.side_effect = lambda tz=None: fake_now[0]
+                dt_prog.now.side_effect = lambda tz=None: fake_now[0]
+                st_t1 = api.get_live_session_state(session_id=cid_t, gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home)
+                self.assertEqual(st_t1["agents"][0]["status"], "active")
+                fake_now[0] = datetime(2026, 11, 30, 12, 6, 0, tzinfo=timezone.utc)
+                st_t2 = api.get_live_session_state(session_id=cid_t, since_signature=st_t1["signature"], gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home)
+                self.assertTrue(st_t2["changed"])
+                self.assertEqual(st_t2["agents"][0]["status"], "waiting")
+
 
 if __name__ == "__main__":
     unittest.main()

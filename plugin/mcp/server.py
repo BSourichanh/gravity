@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import json
 from pathlib import Path
-import re
 import sys
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 MCP_DIR = Path(__file__).resolve().parent
 PLUGIN_ROOT = MCP_DIR.parent
@@ -25,14 +26,19 @@ DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 MAX_TRAJECTORY_BYTES = 450_000
 VALID_VIEWS = ("live", "metrics", "architect", "overview", "workflow")
 VALID_METRICS_SUBS = ("overview", "sessions", "pending", "audits", "compare")
-MIN_ANTIGRAVITY_MCP_APP_VERSION = (2, 34, 0)
 
 _BUDGET_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("live", ("recent_events", "agents", "sessions")),
     ("metrics", ("records", "audits", "pending_sessions", "ignored_sessions")),
     ("workflow", ("events",)),
-    ("architect", ("audits", "tasks", "specs", "projects")),
+    ("architect", ("audits", "tasks", "specs", "projects", "handoffs")),
 )
+_ROOT_BUDGET_KEYS: tuple[str, ...] = (
+    "recent_events", "agents", "sessions", "records", "audits",
+    "pending_sessions", "ignored_sessions", "events", "tasks", "specs", "projects", "handoffs",
+)
+_DETAIL_BUDGET_KEYS: tuple[str, ...] = ("events", "agents", "timeline", "steps", "records", "trajectory")
+_PROTECTED_BUDGET_KEYS: frozenset[str] = frozenset({"phases", "cycle_phases", "warnings", "ateliers"})
 _CTX_PATH_KEYS = (
     "gravity_home",
     "home_dir",
@@ -50,13 +56,6 @@ def _reset_host_client_state() -> None:
     _HOST_CLIENT_STATE["initialized"] = False
     _HOST_CLIENT_STATE["ui_supported"] = None
     _HOST_CLIENT_STATE["client_desc"] = ""
-
-
-def _parse_semver(raw: Any) -> Optional[tuple[int, int, int]]:
-    if not isinstance(raw, str):
-        return None
-    m = re.search(r"(\d+)\.(\d+)\.(\d+)", raw)
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
 
 
 def _inspect_client_ui_support(params: Mapping[str, Any]) -> tuple[Optional[bool], str]:
@@ -79,12 +78,6 @@ def _inspect_client_ui_support(params: Mapping[str, Any]) -> tuple[Optional[bool
         )
         if any(bool(candidate) for candidate in ui_candidates):
             return True, client_desc
-
-    low = c_name.lower()
-    if "antigravity" in low and "cli" not in low:
-        parsed_ver = _parse_semver(c_ver)
-        if parsed_ver is not None and parsed_ver < MIN_ANTIGRAVITY_MCP_APP_VERSION:
-            return False, client_desc
 
     if not isinstance(capabilities, Mapping) or (len(capabilities) == 0 and not c_name):
         return None, client_desc
@@ -130,6 +123,37 @@ def _encoded_bytes(obj: Any) -> int:
     return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
 
+def _shrink_dict_budget(
+    target: dict[str, Any],
+    priority_keys: Sequence[str],
+    result: dict[str, Any],
+    *,
+    flag_target: dict[str, Any],
+    keep_tail: bool = False,
+    include_extra_lists: bool = False,
+    allow_str_shrink: bool = False,
+) -> None:
+    keys = list(priority_keys)
+    if include_extra_lists:
+        keys.extend(k for k, v in target.items() if isinstance(v, list) and k not in keys and k not in _PROTECTED_BUDGET_KEYS)
+    for list_key in keys:
+        items = target.get(list_key)
+        while _encoded_bytes(result) > MAX_TRAJECTORY_BYTES and isinstance(items, list) and items:
+            if keep_tail:
+                items = items[len(items) // 2 + 1 :] if len(items) > 1 else []
+            else:
+                flag_target["truncated"] = True
+                items = items[: max(0, len(items) // 2)]
+            target[list_key] = items
+    if allow_str_shrink:
+        for str_key in ("content", "raw_markdown", "raw", "trajectory"):
+            val = target.get(str_key)
+            while _encoded_bytes(result) > MAX_TRAJECTORY_BYTES and isinstance(val, str) and val:
+                flag_target["truncated"] = True
+                val = val[: max(0, len(val) // 2)]
+                target[str_key] = val
+
+
 def _enforce_trajectory_budget(result: dict[str, Any], initial_view: str) -> dict[str, Any]:
     if _encoded_bytes(result) <= MAX_TRAJECTORY_BYTES:
         return result
@@ -139,17 +163,13 @@ def _enforce_trajectory_budget(result: dict[str, Any], initial_view: str) -> dic
 
     for sec_key, list_keys in _BUDGET_SECTIONS:
         sec = sc.get(sec_key)
-        if not isinstance(sec, dict):
-            continue
-        for list_key in list_keys:
-            items = sec.get(list_key)
-            while _encoded_bytes(result) > MAX_TRAJECTORY_BYTES and isinstance(items, list) and items:
-                if sec_key == "workflow":
-                    items = items[len(items) // 2 + 1 :] if len(items) > 1 else []
-                else:
-                    sec["truncated"] = True
-                    items = items[: max(0, len(items) // 2)]
-                sec[list_key] = items
+        if isinstance(sec, dict):
+            _shrink_dict_budget(sec, list_keys, result, flag_target=sec, keep_tail=(sec_key == "workflow"))
+
+    _shrink_dict_budget(sc, _ROOT_BUDGET_KEYS, result, flag_target=sc, include_extra_lists=True, allow_str_shrink=True)
+    detail = sc.get("detail")
+    if isinstance(detail, dict) and _encoded_bytes(result) > MAX_TRAJECTORY_BYTES:
+        _shrink_dict_budget(detail, _DETAIL_BUDGET_KEYS, result, flag_target=sc, include_extra_lists=True, allow_str_shrink=True)
 
     for section in ("workflow", "metrics", "architect", "live"):
         if _encoded_bytes(result) > MAX_TRAJECTORY_BYTES and initial_view != section:
@@ -178,11 +198,10 @@ def _handle_open_gravity_dashboard(args: dict[str, Any], ctx: dict[str, Any]) ->
         home_dir=ctx.get("home_dir"),
     )
     tab_ids = {str(t.get("id") or "") for t in (overview.get("tabs") or []) if isinstance(t, dict)}
-    mod_ids = {str(m.get("id") or "") for m in (overview.get("modules") or []) if isinstance(m, dict)}
 
-    live: Optional[dict[str, Any]] = None
+    jobs: dict[str, Any] = {}
     if initial_view == "live" or "live" in tab_ids:
-        live = api.get_live_session_state(
+        jobs["live"] = lambda: api.get_live_session_state(
             session_id=initial_target if initial_view == "live" else "",
             ws=initial_ws,
             gravity_home=ctx.get("gravity_home"),
@@ -192,20 +211,8 @@ def _handle_open_gravity_dashboard(args: dict[str, Any], ctx: dict[str, Any]) ->
             home_dir=ctx.get("home_dir"),
             plugin_roots=ctx.get("plugin_roots"),
         )
-
-    workflow: Optional[dict[str, Any]] = None
-    if raw_view == "workflow" or initial_ws or "workflow" in mod_ids:
-        workflow = api.get_workflow_state(
-            ws=initial_ws,
-            gravity_home=ctx.get("gravity_home"),
-            workflow_home=ctx.get("workflow_home"),
-            plugin_roots=ctx.get("plugin_roots"),
-            home_dir=ctx.get("home_dir"),
-        )
-
-    metrics: Optional[dict[str, Any]] = None
     if initial_view == "metrics" or initial_project or initial_metrics_sub or "metrics" in tab_ids:
-        metrics = api.get_metrics_state(
+        jobs["metrics"] = lambda: api.get_metrics_state(
             project=initial_project,
             gravity_home=ctx.get("gravity_home"),
             brain_dir=ctx.get("brain_dir"),
@@ -214,10 +221,8 @@ def _handle_open_gravity_dashboard(args: dict[str, Any], ctx: dict[str, Any]) ->
             plugin_roots=ctx.get("plugin_roots"),
             home_dir=ctx.get("home_dir"),
         )
-
-    architect: Optional[dict[str, Any]] = None
     if initial_view == "architect" or initial_atelier or "architect" in tab_ids:
-        architect = api.get_architect_state(
+        jobs["architect"] = lambda: api.get_architect_state(
             atelier=initial_atelier,
             ws=initial_ws,
             gravity_home=ctx.get("gravity_home"),
@@ -226,20 +231,33 @@ def _handle_open_gravity_dashboard(args: dict[str, Any], ctx: dict[str, Any]) ->
             plugin_roots=ctx.get("plugin_roots"),
             home_dir=ctx.get("home_dir"),
         )
-
-    module_info: Optional[dict[str, Any]] = None
     if initial_module_id:
-        module_info = api.get_module_info(
+        jobs["module_info"] = lambda: api.get_module_info(
             initial_module_id,
             gravity_home=ctx.get("gravity_home"),
             plugin_roots=ctx.get("plugin_roots"),
             home_dir=ctx.get("home_dir"),
         )
 
+    results: dict[str, Optional[dict[str, Any]]] = {}
+    if len(jobs) == 1:
+        k, fn = next(iter(jobs.items()))
+        results[k] = fn()
+    elif jobs:
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            futs = {k: pool.submit(fn) for k, fn in jobs.items()}
+            results = {k: fut.result() for k, fut in futs.items()}
+
+    live = results.get("live")
+    metrics = results.get("metrics")
+    architect = results.get("architect")
+    module_info = results.get("module_info")
+    workflow = live.get("workflow") if isinstance(live, dict) and isinstance(live.get("workflow"), dict) else None
+
     summary = api.build_initial_summary(
         view=initial_view, project=initial_project, ws=initial_ws, atelier=initial_atelier,
         module_id=initial_module_id, session_id=initial_target if initial_view == "live" else "",
-        overview=overview, live=live, workflow=workflow, metrics=metrics, architect=architect,
+        overview=overview, live=live, workflow=None, metrics=metrics, architect=architect,
         module_info=module_info, gravity_home=ctx.get("gravity_home"), plugin_roots=ctx.get("plugin_roots"),
         home_dir=ctx.get("home_dir"), brain_dir=ctx.get("brain_dir"), workflow_home=ctx.get("workflow_home"),
         metrics_home=ctx.get("metrics_home"), audits_dirs=ctx.get("audits_dirs"),
@@ -397,7 +415,7 @@ def _handle_get_live_session(args: dict[str, Any], ctx: dict[str, Any]) -> dict[
         if data.get("available")
         else "Live: aucune session active."
     )
-    return _tool_ok(txt, data)
+    return _enforce_trajectory_budget(_tool_ok(txt, data), "live")
 
 
 def _handle_metrics_action(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
@@ -407,13 +425,13 @@ def _handle_metrics_action(args: dict[str, Any], ctx: dict[str, Any]) -> dict[st
         conversation_id=str(args.get("conversation_id") or ""),
         slug=str(args.get("slug") or ""),
         target=str(args.get("target") or ""),
-        label=str(args.get("label") or ""),
-        project=str(args.get("project") or ""),
-        note=str(args.get("note") or ""),
+        label=str(args["label"]) if args.get("label") is not None else None,
+        project=str(args["project"]) if args.get("project") is not None else None,
+        note=str(args["note"]) if args.get("note") is not None else None,
         reason=str(args.get("reason") or ""),
         workspace=str(args.get("workspace") or ""),
         full=bool(args.get("full", False)),
-        purge_reports=bool(args.get("purge_reports", True)),
+        purge_reports=True if args.get("purge_reports") is None else bool(args.get("purge_reports")),
         gravity_home=ctx.get("gravity_home"),
         plugin_roots=ctx.get("plugin_roots"),
         home_dir=ctx.get("home_dir"),
@@ -439,7 +457,7 @@ def _handle_read_audit(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, A
     )
     if not data.get("found"):
         return _tool_err(str(data.get("error") or f"Audit introuvable : {target!r}."), structured=data)
-    return _tool_ok(f"Audit '{data.get('title') or target}' chargé.", data)
+    return _enforce_trajectory_budget(_tool_ok(f"Audit '{data.get('title') or target}' chargé.", data), "audit")
 
 
 _TOOL_DISPATCH = {
@@ -458,6 +476,11 @@ _TOOL_DISPATCH = {
 
 def _rpc_err(req_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+
+@lru_cache(maxsize=1)
+def _cached_dashboard_html() -> str:
+    return render_dashboard_html()
 
 
 def handle_jsonrpc_message(
@@ -512,7 +535,7 @@ def handle_jsonrpc_message(
             uri = str(params.get("uri") or "")
             if uri != APP_URI:
                 return _rpc_err(req_id, -32002, f"Resource not found: {uri}")
-            result = {"contents": [{"uri": APP_URI, "mimeType": APP_MIME, "text": render_dashboard_html(), "_meta": {"ui": {"prefersBorder": False}}}]}
+            result = {"contents": [{"uri": APP_URI, "mimeType": APP_MIME, "text": _cached_dashboard_html(), "_meta": {"ui": {"prefersBorder": False}}}]}
         elif method == "prompts/list":
             result = {"prompts": []}
         else:

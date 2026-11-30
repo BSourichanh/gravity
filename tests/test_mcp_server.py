@@ -1019,6 +1019,109 @@ class TestMcpServer(unittest.TestCase):
                 self.assertFalse(host_sentinel.exists())
                 self.assertTrue(all(a and a[0] == [iso_plugins] for a, _ in calls), msg=f"Unexpected discover_modules calls: {calls}")
 
+    def test_update_meta_preserves_none_root_budget_and_no_double_workflow(self) -> None:
+        captured: list[dict[str, object]] = []
+
+        def _fake_run_action(action: str, **kwargs: object) -> dict[str, object]:
+            captured.append({"action": action, **kwargs})
+            return {"ok": True, "action": action, "message": "ok"}
+
+        with mock.patch.object(mcp_server.api, "run_metrics_cli_action", side_effect=_fake_run_action):
+            res_partial = mcp_server.handle_jsonrpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 301,
+                    "method": "tools/call",
+                    "params": {"name": "gravity_metrics_action", "arguments": {"action": "update-meta", "slug": "s1", "label": "L2"}},
+                }
+            )
+            assert res_partial is not None and not res_partial["result"]["isError"]
+            self.assertEqual(captured[-1]["label"], "L2")
+            self.assertIsNone(captured[-1]["project"])
+            self.assertIsNone(captured[-1]["note"])
+            self.assertTrue(captured[-1]["purge_reports"])
+
+            res_clear = mcp_server.handle_jsonrpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 302,
+                    "method": "tools/call",
+                    "params": {"name": "gravity_metrics_action", "arguments": {"action": "update-meta", "slug": "s1", "project": "", "purge_reports": False}},
+                }
+            )
+            assert res_clear is not None and not res_clear["result"]["isError"]
+            self.assertIsNone(captured[-1]["label"])
+            self.assertEqual(captured[-1]["project"], "")
+            self.assertIsNone(captured[-1]["note"])
+            self.assertFalse(captured[-1]["purge_reports"])
+
+        # Root budget enforcement on simple views: metrics, architect, session-detail, live, read_audit
+        big_blob = "x" * 12_000
+        with mock.patch.object(
+            mcp_server.api, "get_metrics_state",
+            return_value={"available": True, "records": [{"b": big_blob} for _ in range(60)], "warnings": ["keep"]},
+        ):
+            r_met = mcp_server.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 303, "method": "tools/call", "params": {"name": "gravity_get_metrics_state", "arguments": {}}})["result"]  # type: ignore[index]
+            self.assertLessEqual(mcp_server._encoded_bytes(r_met), mcp_server.MAX_TRAJECTORY_BYTES)
+            self.assertTrue(r_met["structuredContent"]["truncated"])
+            self.assertEqual(r_met["structuredContent"]["warnings"], ["keep"])
+
+        with mock.patch.object(
+            mcp_server.api, "get_architect_state",
+            return_value={
+                "available": True,
+                "audits": [{"b": big_blob} for _ in range(60)],
+                "ateliers": [{"id": "a1"}],
+                "cycle_phases": [{"id": "conception"}],
+            },
+        ):
+            r_arch = mcp_server.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 304, "method": "tools/call", "params": {"name": "gravity_get_architect_state", "arguments": {}}})["result"]  # type: ignore[index]
+            self.assertLessEqual(mcp_server._encoded_bytes(r_arch), mcp_server.MAX_TRAJECTORY_BYTES)
+            self.assertTrue(r_arch["structuredContent"]["truncated"])
+            self.assertEqual(r_arch["structuredContent"]["ateliers"], [{"id": "a1"}])
+            self.assertEqual(r_arch["structuredContent"]["cycle_phases"], [{"id": "conception"}])
+
+        with mock.patch.object(
+            mcp_server.api, "get_session_detail",
+            return_value={"found": True, "label": "big", "detail": {"agents": [{"b": big_blob} for _ in range(60)]}},
+        ):
+            r_det = mcp_server.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 305, "method": "tools/call", "params": {"name": "gravity_get_session_detail", "arguments": {"target": "big"}}})["result"]  # type: ignore[index]
+            self.assertLessEqual(mcp_server._encoded_bytes(r_det), mcp_server.MAX_TRAJECTORY_BYTES)
+            self.assertTrue(r_det["structuredContent"]["truncated"])
+
+        with mock.patch.object(
+            mcp_server.api, "get_live_session_state",
+            return_value={
+                "available": True, "changed": True, "unchanged": False, "sessions": [], "summary": {},
+                "recent_events": [{"b": big_blob} for _ in range(60)], "agents": [], "phases": [{"id": "conception"}],
+            },
+        ):
+            r_live = mcp_server.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 306, "method": "tools/call", "params": {"name": "gravity_get_live_session", "arguments": {}}})["result"]  # type: ignore[index]
+            self.assertLessEqual(mcp_server._encoded_bytes(r_live), mcp_server.MAX_TRAJECTORY_BYTES)
+            self.assertTrue(r_live["structuredContent"]["truncated"])
+            self.assertEqual(r_live["structuredContent"]["phases"], [{"id": "conception"}])
+
+        with mock.patch.object(
+            mcp_server.api, "read_metrics_audit",
+            return_value={"found": True, "title": "huge.md", "content": "Z" * 600_000},
+        ):
+            r_aud = mcp_server.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 307, "method": "tools/call", "params": {"name": "gravity_read_audit", "arguments": {"path": "huge.md"}}})["result"]  # type: ignore[index]
+            self.assertLessEqual(mcp_server._encoded_bytes(r_aud), mcp_server.MAX_TRAJECTORY_BYTES)
+            self.assertTrue(r_aud["structuredContent"]["truncated"])
+
+        # open_gravity_dashboard never calls api.get_workflow_state()
+        ov_stub = {"tabs": [{"id": "live"}, {"id": "metrics"}, {"id": "architect"}, {"id": "overview"}], "modules": [{"id": "workflow"}], "doctor": {"status": "ok", "module_count": 1, "valid_count": 1}}
+        with (
+            mock.patch.object(mcp_server.api, "get_overview", return_value=ov_stub),
+            mock.patch.object(mcp_server.api, "get_workflow_state", side_effect=AssertionError("dead get_workflow_state called")),
+            mock.patch.object(mcp_server.api, "get_live_session_state", return_value={"available": True, "sessions": [], "summary": {}, "workflow": {"available": True, "stage": "build", "progress": "1/2"}}),
+            mock.patch.object(mcp_server.api, "get_metrics_state", return_value={"available": True, "kpis": {}, "pending_sessions": [], "audits": []}),
+            mock.patch.object(mcp_server.api, "get_architect_state", return_value={"available": True, "projects": [], "specs": [], "tasks": [], "audits": []}),
+        ):
+            r_open = mcp_server.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 308, "method": "tools/call", "params": {"name": "open_gravity_dashboard", "arguments": {"view": "live"}}})["result"]  # type: ignore[index]
+            self.assertFalse(r_open["isError"])
+            self.assertEqual(r_open["structuredContent"]["workflow"]["stage"], "build")
+
 
 if __name__ == "__main__":
     unittest.main()

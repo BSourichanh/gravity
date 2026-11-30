@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 from typing import Any, Optional, Sequence
 
 from _shared.path_safety import (
@@ -17,12 +18,16 @@ from _shared.path_safety import (
     is_within_root,
     validate_rel_member_path,
 )
-from core.registry import MODULE_ID_RE, resolve_gravity_home
-from dashboard.providers import enforce_payload_budget, load_modules_snapshot_ro, read_json_ro
+from core.registry import GRAVITY_PLUGINS_DIR_ENV, MODULE_ID_RE, resolve_gravity_home
+from dashboard.providers import enforce_payload_budget, load_modules_snapshot_ro, read_json_ro, stat_token
 
 SPI_TIMEOUT_S: float = 15.0
 MAX_PAYLOAD_BYTES: int = 450_000
+_MAX_RESOLVE_CACHE = 128
 _SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_PROTECTED_LIST_KEYS: frozenset[str] = frozenset({"phases", "cycle_phases", "warnings", "ateliers"})
+_RESOLVE_LOCK = threading.RLock()
+_RESOLVE_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _DEFAULT_LIST_KEYS: tuple[str, ...] = (
     "records",
     "audits",
@@ -139,6 +144,26 @@ def _resolve_error(module_id: str, reason: str, warnings: Sequence[str] = ()) ->
     }
 
 
+def _resolve_cache_key(
+    clean_id: str,
+    resolved_gravity: Path,
+    plugin_roots: Optional[Sequence[Path]],
+    home_dir: Optional[Path],
+) -> tuple[Any, ...]:
+    home_key = str(Path(home_dir).expanduser().resolve()) if home_dir is not None else ""
+    if plugin_roots is not None:
+        roots_key: Any = tuple(str(Path(p).expanduser().resolve()) for p in plugin_roots)
+    else:
+        roots_key = ("__default__", os.environ.get(GRAVITY_PLUGINS_DIR_ENV, "").strip(), home_key)
+    return (clean_id, str(resolved_gravity), roots_key, home_key)
+
+
+def reset_spi_cache() -> None:
+    """Clear cached SPI provider resolutions."""
+    with _RESOLVE_LOCK:
+        _RESOLVE_CACHE.clear()
+
+
 def resolve_dashboard_provider(
     module_id: str,
     *,
@@ -152,6 +177,29 @@ def resolve_dashboard_provider(
         return _resolve_error(clean_id, f"Invalid module_id {module_id!r}.")
 
     resolved_gravity = resolve_gravity_home(gravity_home, home_dir=home_dir)
+    reg_tok = stat_token(resolved_gravity / "core" / "modules.json")
+    roots_tok = (
+        tuple(stat_token(Path(p).expanduser()) for p in plugin_roots)
+        if (reg_tok == "missing" and plugin_roots is not None)
+        else ()
+    )
+    cache_key = _resolve_cache_key(clean_id, resolved_gravity, plugin_roots, home_dir)
+    with _RESOLVE_LOCK:
+        cached = _RESOLVE_CACHE.get(cache_key)
+        if (
+            cached is not None
+            and cached["reg_tok"] == reg_tok
+            and cached["roots_tok"] == roots_tok
+            and cached["mod_json_tok"] == stat_token(cached["mod_json_path"])
+            and cached["script_tok"] == stat_token(cached["script_path"])
+            and not is_symlink_or_junction(cached["plugin_dir"])
+            and not is_symlink_or_junction(cached["script_path"])
+        ):
+            _RESOLVE_CACHE[cache_key] = _RESOLVE_CACHE.pop(cache_key)
+            res_copy = dict(cached["result"])
+            res_copy["warnings"] = list(cached["result"].get("warnings") or ())
+            return res_copy
+
     modules, _, _, _, warnings = load_modules_snapshot_ro(
         resolved_gravity,
         plugin_roots=plugin_roots,
@@ -202,7 +250,7 @@ def resolve_dashboard_provider(
             warnings,
         )
 
-    return {
+    result = {
         "ok": True,
         "module_id": clean_id,
         "plugin_dir": plugin_dir,
@@ -213,6 +261,23 @@ def resolve_dashboard_provider(
         "dashboard": dash,
         "warnings": warnings,
     }
+    mod_json_path = plugin_dir / "config" / "module.json"
+    with _RESOLVE_LOCK:
+        if cache_key in _RESOLVE_CACHE:
+            _RESOLVE_CACHE.pop(cache_key, None)
+        while len(_RESOLVE_CACHE) >= _MAX_RESOLVE_CACHE:
+            _RESOLVE_CACHE.pop(next(iter(_RESOLVE_CACHE)), None)
+        _RESOLVE_CACHE[cache_key] = {
+            "reg_tok": reg_tok,
+            "roots_tok": roots_tok,
+            "mod_json_path": mod_json_path,
+            "mod_json_tok": stat_token(mod_json_path),
+            "script_path": script_path,
+            "script_tok": stat_token(script_path),
+            "plugin_dir": plugin_dir,
+            "result": result,
+        }
+    return {**result, "warnings": list(warnings)}
 
 
 def _fallback_response(
@@ -301,7 +366,7 @@ def invoke_dashboard_provider(
 
     views = resolved.get("views") or []
     actions = resolved.get("actions") or []
-    if clean_view and views and clean_view not in views:
+    if clean_view and (not isinstance(views, list) or clean_view not in views):
         return _fallback_response(
             clean_mod,
             view=clean_view,
@@ -336,6 +401,12 @@ def invoke_dashboard_provider(
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    if gravity_home is not None or home_dir is not None:
+        for env_k in list(env):
+            if env_k == "GRAVITY_AUDITS_DIR" or (
+                env_k != "GRAVITY_HOME" and env_k.startswith("GRAVITY_") and env_k.endswith("_HOME")
+            ):
+                env.pop(env_k, None)
     if home_dir is not None:
         resolved_user = str(Path(home_dir).expanduser().resolve())
         env["HOME"] = resolved_user
@@ -412,7 +483,10 @@ def invoke_dashboard_provider(
         )
 
     all_list_keys = tuple(
-        dict.fromkeys([*list_keys, *[k for k, v in parsed.items() if isinstance(v, list)]])
+        dict.fromkeys([
+            *list_keys,
+            *[k for k, v in parsed.items() if isinstance(v, list) and k not in _PROTECTED_LIST_KEYS],
+        ])
     )
     return enforce_payload_budget(parsed, all_list_keys, max_bytes=MAX_PAYLOAD_BYTES)
 
@@ -422,5 +496,6 @@ __all__ = [
     "SPI_TIMEOUT_S",
     "extract_module_spi_metadata",
     "invoke_dashboard_provider",
+    "reset_spi_cache",
     "resolve_dashboard_provider",
 ]

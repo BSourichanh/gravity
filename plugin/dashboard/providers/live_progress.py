@@ -10,19 +10,12 @@ from typing import Any, Callable, Optional, Sequence
 
 from _shared.path_safety import is_symlink_or_junction
 from _shared.transcript_reader import extract_shell_nonzero_code, parse_iso_ts
-from dashboard.providers.live_phases import (
-    CYCLE_PHASES, PHASE_IDS, PHASE_INDEX as _PHASE_INDEX, apply_phase_buckets, normalize_phase_id,
-)
+from dashboard.providers.live_phases import CYCLE_PHASES, PHASE_IDS, PHASE_INDEX as _PHASE_INDEX, apply_phase_buckets, normalize_phase_id
 
 TERMINAL_TOOLS: frozenset[str] = frozenset({"finish", "post_message", "swarm_wait", "send_message"})
 TERMINAL_ERROR_STATUSES: frozenset[str] = frozenset({"ERROR", "INVALID", "FAILED"})
-WF_AGENT_REF_RE = re.compile(
-    r"\[agent:([^\]]+)\]\s*([^\n]*?)\s*\(([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\)"
-)
-_WF_STATUS_WORDS: frozenset[str] = frozenset({
-    "started", "start", "running", "run", "waiting", "wait", "done", "completed", "complete",
-    "finished", "finish", "error", "failed", "fail", "killed", "stopped", "stop", "idle",
-})
+WF_AGENT_REF_RE = re.compile(r"\[agent:([^\]]+)\]\s*([^\n]*?)\s*\(([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\)")
+_WF_STATUS_WORDS: frozenset[str] = frozenset({"started", "start", "running", "run", "waiting", "wait", "done", "completed", "complete", "finished", "finish", "error", "failed", "fail", "killed", "stopped", "stop", "idle"})
 _WF_ALLOWED_TRANSCRIPT_TYPES: frozenset[str] = frozenset({"SYSTEM_MESSAGE", "GENERIC"})
 _WF_IGNORED_OUTPUT_MARKERS: tuple[str, ...] = ("Showing lines ", "Command output:", "Command exited with code ")
 _PROGRESS_RATIO_RE = re.compile(r"^\s*(\d+)\s*/\s*(\d+)\s*$")
@@ -281,7 +274,10 @@ def _extract_spawn_step(sdata: Optional[dict[str, Any]], wf: Optional[dict[str, 
     return None
 
 
-def _child_before_window(child_spec: dict[str, Any], window_start_step: int, win_dt: Optional[datetime], c_acc: Optional[dict[str, Any]] = None) -> bool:
+def _child_before_window(
+    child_spec: dict[str, Any], window_start_step: int, win_dt: Optional[datetime],
+    c_acc: Optional[dict[str, Any]] = None, first_ts_fn: Optional[Callable[[str], str]] = None,
+) -> bool:
     spawn_step = child_spec.get("spawn_step")
     if window_start_step > 0 and isinstance(spawn_step, int) and spawn_step < window_start_step:
         return True
@@ -289,7 +285,8 @@ def _child_before_window(child_spec: dict[str, Any], window_start_step: int, win
         for src_obj, keys in ((child_spec.get("subagent_data"), ("createdAt", "startedAt", "created_at", "started_at")), (child_spec.get("member_info"), ("created_at", "started_at", "joined_at"))):
             if isinstance(src_obj, dict) and (dt := next((d for k in keys if (d := parse_iso_ts(src_obj.get(k))) is not None), None)) is not None:
                 return dt < win_dt
-        if c_acc is not None and (dt := parse_iso_ts(c_acc.get("first_ts") or c_acc.get("last_ts"))) is not None:
+        raw_ts = (c_acc.get("first_ts") or c_acc.get("last_ts")) if c_acc is not None else (first_ts_fn(child_spec["cid"]) if first_ts_fn else "")
+        if raw_ts and (dt := parse_iso_ts(raw_ts)) is not None:
             return dt < win_dt
     return False
 
@@ -297,7 +294,7 @@ def _child_before_window(child_spec: dict[str, Any], window_start_step: int, win
 def _discover_node_children(
     node: dict[str, Any], brain_dir: Path, seen_cids: set[str], *,
     read_json_fn: Callable[[Path], Any], collect_wf_file_fn: Callable[[Path, str, bool], dict[str, dict[str, Any]]],
-    window_start_step: int = 0, window_started_at: str = "",
+    window_start_step: int = 0, window_started_at: str = "", first_ts_fn: Optional[Callable[[str], str]] = None,
 ) -> list[dict[str, Any]]:
     cid, acc = node["cid"], node["acc"]
     sg = brain_dir / cid / ".system_generated"
@@ -327,7 +324,7 @@ def _discover_node_children(
         seen_cids.add(ccid)
         wf = wf_refs.get(ccid)
         spec = {"cid": ccid, "aid": aid, "source": source, "member_info": m_info, "subagent_data": sdata, "wf_ref": wf, "spawn_step": _extract_spawn_step(sdata, wf)}
-        if not (is_root and _child_before_window(spec, window_start_step, win_dt)):
+        if not (is_root and _child_before_window(spec, window_start_step, win_dt, first_ts_fn=first_ts_fn)):
             children.append(spec)
     for m_name, m_info in members_map.items():
         if m_name != "coordinator" and (mcid := str(m_info.get("conversation_id") or "").strip()) != cid:
@@ -346,7 +343,7 @@ def discover_live_tree(
     is_archived: bool, read_json_fn: Callable[[Path], Any], collect_wf_file_fn: Callable[[Path, str, bool], dict[str, dict[str, Any]]],
     read_transcript_fn: Callable[[str, str], dict[str, Any]], resolve_ws_fn: Callable[..., tuple[str, str]],
     build_entry_fn: Callable[..., dict[str, Any]], include_events: bool = True,
-    window_start_step: int = 0, window_started_at: str = "",
+    window_start_step: int = 0, window_started_at: str = "", first_ts_fn: Optional[Callable[[str], str]] = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Recursively discover BFS live agent tree (`depth >= 0`) with anti-cycle and bottom-up status."""
     seen_cids: set[str] = {root_cid}
@@ -368,6 +365,7 @@ def discover_live_tree(
             parent, brain_dir, seen_cids, read_json_fn=read_json_fn, collect_wf_file_fn=collect_wf_file_fn,
             window_start_step=window_start_step if parent["depth"] == 0 else 0,
             window_started_at=window_started_at if parent["depth"] == 0 else "",
+            first_ts_fn=first_ts_fn if parent["depth"] == 0 else None,
         ):
             c_cid, c_aid = child_spec["cid"], child_spec["aid"]
             c_acc = read_transcript_fn(c_cid, c_aid)
@@ -411,10 +409,7 @@ def discover_live_tree(
             model_hint=n["model_hint"], workspace=n["ws_name"], workspace_kind=n["ws_kind"], task_title=n["task_title"],
             parent_id=n["parent_id"], parent_name=n["parent_name"], depth=n["depth"], source=n["source"],
             spawn_step=n["spawn_step"], clean_termination=n["clean_termination"], children_count=len(n["child_indices"]),
-            phase=classify_agent_phase(
-                {"id": n["aid"], "role": n["role"], "type_name": n["type_name"], "source": n["source"], "depth": n["depth"], "phase_signals": n["acc"].get("phase_signals")},
-                default="conception" if n["depth"] == 0 else "production",
-            ),
+            phase=classify_agent_phase({"id": n["aid"], "role": n["role"], "type_name": n["type_name"], "source": n["source"], "depth": n["depth"], "phase_signals": n["acc"].get("phase_signals")}, default="conception" if n["depth"] == 0 else "production"),
         )
         for n in nodes
     ], all_events
@@ -477,8 +472,7 @@ def build_live_progress(wf_state: Optional[dict[str, Any]]) -> dict[str, Any]:
         for w in raw_waves:
             if not isinstance(w, dict):
                 continue
-            wt = w.get("tasks")
-            if isinstance(wt, (list, dict)) and wt:
+            if isinstance(wt := w.get("tasks"), (list, dict)) and wt:
                 items = wt if isinstance(wt, list) else list(wt.values())
                 total += len(items); done += sum(1 for it in items if _is_item_done(it))
             elif isinstance(w.get("total"), int) and isinstance(w.get("done"), int) and w["total"] > 0:
@@ -489,10 +483,7 @@ def build_live_progress(wf_state: Optional[dict[str, Any]]) -> dict[str, Any]:
         total, done = len(raw_waves), sum(1 for it in raw_waves.values() if _is_item_done(it))
     if total == 0 and (m := _PROGRESS_RATIO_RE.match(str(wf_state.get("progress") or ""))):
         done, total = int(m.group(1)), int(m.group(2))
-    return {
-        "label": f"{done}/{total}", "done": done, "total": total, "pct": round((done / total) * 100) if total > 0 else 0,
-        "waves": raw_waves if isinstance(raw_waves, (list, dict)) else [], "tasks": raw_tasks if isinstance(raw_tasks, (list, dict)) else [],
-    }
+    return {"label": f"{done}/{total}", "done": done, "total": total, "pct": round((done / total) * 100) if total > 0 else 0, "waves": raw_waves if isinstance(raw_waves, (list, dict)) else [], "tasks": raw_tasks if isinstance(raw_tasks, (list, dict)) else []}
 
 
 def classify_agent_phase(agent_or_meta: Optional[dict[str, Any]] = None, *, default: str = "production") -> str:
@@ -587,7 +578,7 @@ def _ingest_architect_phase_signals(architect_state: Optional[dict[str, Any]], r
 def build_live_phases(
     wf_state: Optional[dict[str, Any]] = None, *, architect_state: Optional[dict[str, Any]] = None,
     agents: Sequence[dict[str, Any]] = (), signals: Optional[dict[str, Any]] = None, is_archived: bool = False,
-    root_phase_metrics: Optional[dict[str, dict[str, Any]]] = None,
+    root_phase_metrics: Optional[dict[str, dict[str, Any]]] = None, sync_root_phase: bool = False,
 ) -> dict[str, Any]:
     """Compute ordered 4-phase progress (`conception`, `planification`, `production`, `validation`)."""
     reached, active_hint, done_hint, error_hint = [False] * 4, [False] * 4, [False] * 4, [False] * 4
@@ -637,6 +628,8 @@ def build_live_phases(
         cur_idx, statuses = 0, ["pending", "pending", "pending", "pending"]
 
     current_phase = PHASE_IDS[cur_idx]
+    if sync_root_phase and not is_archived and agents and isinstance(agents[0], dict) and (agents[0].get("depth") == 0 or agents[0].get("source") == "root"):
+        agents[0]["phase"] = current_phase
     buckets: list[dict[str, Any]] = [
         {"id": pid, "label": label, "status": statuses[idx], "tokens": 0, "useful_tokens": 0, "agents": 0, "duration_s": 0.0}
         for idx, (pid, label) in enumerate(CYCLE_PHASES)
@@ -654,17 +647,10 @@ def resolve_session_phases(
     root_phase_metrics: Optional[dict[str, dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Compute 4-phase progress and sync root agent phase only when the session is not archived."""
-    phases_info = build_live_phases(
+    return build_live_phases(
         wf_state, architect_state=architect_state, agents=agents, signals=signals,
-        is_archived=is_archived, root_phase_metrics=root_phase_metrics,
+        is_archived=is_archived, root_phase_metrics=root_phase_metrics, sync_root_phase=True,
     )
-    if not is_archived and agents and isinstance(agents[0], dict) and (agents[0].get("depth") == 0 or agents[0].get("source") == "root"):
-        agents[0]["phase"] = phases_info["current_phase"]
-        phases_info = build_live_phases(
-            wf_state, architect_state=architect_state, agents=agents, signals=signals,
-            is_archived=is_archived, root_phase_metrics=root_phase_metrics,
-        )
-    return phases_info
 
 
 _DETAIL_CAT_PHASE: dict[str, str] = {"exploration": "conception", "planning": "planification", "build": "production", "testing": "validation", "verification": "validation"}
@@ -680,6 +666,7 @@ def _project_detail_agent(raw_ag: dict[str, Any], idx: int, sel_cid: str, projec
     role, source = str(raw_ag.get("role") or ("Session racine" if is_root else ag_id)).strip(), str(raw_ag.get("source") or ("root" if is_root else "subagent")).strip()
     in_t, out_t, cache_t = max(0, int(raw_ag.get("input_tokens") or 0)), max(0, int(raw_ag.get("output_tokens") or 0)), max(0, int(raw_ag.get("cache_read_tokens") or 0))
     useful = max(0, int(raw_ag.get("useful_tokens") if raw_ag.get("useful_tokens") is not None else (in_t + out_t)))
+    eff_in = in_t if raw_ag.get("input_tokens") is not None else (max(0, useful - out_t) if raw_ag.get("output_tokens") is not None else useful)
     tot = max(0, int(raw_ag.get("total_tokens") if raw_ag.get("total_tokens") is not None else (useful + cache_t)))
     by_model = raw_ag.get("by_model") if isinstance(raw_ag.get("by_model"), dict) else {}
     model = str(raw_ag.get("primary_model") or raw_ag.get("model") or (next(iter(by_model), "") if by_model else "") or fallback_model or "unknown").strip() or "unknown"
@@ -687,7 +674,7 @@ def _project_detail_agent(raw_ag: dict[str, Any], idx: int, sel_cid: str, projec
     clean_term = bool(raw_ag.get("clean_termination", True))
     cat_phase = _DETAIL_CAT_PHASE.get(str(raw_ag.get("category") or "").strip().lower(), "")
     phase = normalize_phase_id(raw_ag.get("phase")) or cat_phase or classify_agent_phase({"id": ag_id, "role": role, "type_name": type_name, "source": source, "depth": depth}, default="conception" if is_root else "production")
-    prompt_t = in_t + cache_t
+    prompt_t = eff_in + cache_t
     cache_hit = float(raw_ag["cache_hit_rate_pct"]) if raw_ag.get("cache_hit_rate_pct") is not None else (round((cache_t / prompt_t) * 100.0, 2) if prompt_t > 0 else 0.0)
     dur_raw = raw_ag.get("lifespan_s") if raw_ag.get("lifespan_s") is not None else (raw_ag.get("duration_s") or 0.0)
     return {
@@ -699,8 +686,9 @@ def _project_detail_agent(raw_ag: dict[str, Any], idx: int, sel_cid: str, projec
         "workspace": str(raw_ag.get("workspace") or project).strip() or project, "workspace_kind": str(raw_ag.get("workspace_kind") or "code").strip() or "code",
         "task_title": str(raw_ag.get("task_title") or "").strip(), "last_tool": "",
         "context_tokens": max(0, int(raw_ag.get("max_context_tokens") or 0)), "max_context_tokens": max(0, int(raw_ag.get("max_context_tokens") or 0)),
-        "useful_tokens": useful, "total_tokens": tot, "cache_read_tokens": cache_t, "thinking_est_tokens": max(0, int(raw_ag.get("thinking_est_tokens") or 0)),
-        "cache_hit_pct": cache_hit, "llm_calls": max(0, int(raw_ag.get("llm_calls") or 0)),
+        "input_tokens": eff_in, "useful_tokens": useful, "total_tokens": tot, "cache_read_tokens": cache_t,
+        "thinking_est_tokens": max(0, int(raw_ag.get("thinking_est_tokens") or 0)), "cache_hit_pct": cache_hit,
+        "llm_calls": max(0, int(raw_ag.get("llm_calls") or 0)),
         "tool_calls": max(0, int(raw_ag.get("tool_calls_total") if raw_ag.get("tool_calls_total") is not None else (raw_ag.get("tool_calls") or 0))),
         "duration_s": round(max(0.0, float(dur_raw)), 1), "error_count": err_cnt, "error_steps": err_cnt,
         "started_at": str(raw_ag.get("first_ts") or raw_ag.get("started_at") or "").strip(), "last_ts": str(raw_ag.get("last_ts") or "").strip(),
@@ -729,12 +717,14 @@ def project_session_detail_to_live(
         agents = [_project_detail_agent(ag, i, sel_cid, project, fb_model) for i, ag in enumerate(raw_agents) if isinstance(ag, dict)]
         agents.sort(key=lambda a: (0 if a["conversation_id"] == sel_cid or a["depth"] == 0 else 1, a["depth"], a["started_at"] or "~", a["id"]))
         by_cid_node = {a["conversation_id"]: a for a in agents}
+        by_id_node = {a["id"]: a for a in agents}
         for a in agents:
             p_raw = a.get("parent_id")
-            if p_raw and p_raw in by_cid_node and p_raw != a["conversation_id"]:
-                a["parent_id"], a["parent_name"] = by_cid_node[p_raw]["id"], by_cid_node[p_raw]["role"]
-                by_cid_node[p_raw]["children_count"] += 1
-            elif a["depth"] > 0 and agents and agents[0]["conversation_id"] != a["conversation_id"]:
+            p_node = (by_cid_node.get(p_raw) or by_id_node.get(p_raw)) if p_raw else None
+            if p_node is not None and p_node is not a:
+                a["parent_id"], a["parent_name"] = p_node["id"], p_node["role"]
+                p_node["children_count"] += 1
+            elif a["depth"] > 0 and agents and agents[0] is not a:
                 a["parent_id"], a["parent_name"] = agents[0]["id"], agents[0]["role"]
                 agents[0]["children_count"] += 1
     else:
@@ -744,6 +734,8 @@ def project_session_detail_to_live(
         agents = [_project_detail_agent({
             "conversation_id": sel_cid, "agent_id": f"root-{sel_cid[:8]}", "role": "Session archivée", "type_name": "root",
             "depth": 0, "source": "root", "phase": record.get("current_phase") or fb.get("current_phase") or "conception",
+            "input_tokens": record.get("input_tokens") if record.get("input_tokens") is not None else fb.get("input_tokens"),
+            "output_tokens": record.get("output_tokens") if record.get("output_tokens") is not None else fb.get("output_tokens"),
             "useful_tokens": useful, "total_tokens": tot, "cache_read_tokens": cache_t, "primary_model": fb_model,
             "workspace": project, "task_title": label, "llm_calls": record.get("llm_calls") or 0, "tool_calls": record.get("tool_calls") or 0,
             "duration_s": record.get("duration_s") or 0.0, "first_ts": record.get("started_at") or "",
@@ -756,7 +748,8 @@ def project_session_detail_to_live(
     session_started_at = str(d_sum.get("first_ts") or (min(starts) if starts else "") or record.get("started_at") or "").strip()
     session_last_ts = str(d_sum.get("last_ts") or (max(ends) if ends else "") or record.get("ended_at") or record.get("archived_at") or fb.get("ended_at") or fb.get("archived_at") or "").strip()
     updated_at = str(record.get("archived_at") or record.get("ended_at") or fb.get("archived_at") or fb.get("ended_at") or session_last_ts or "").strip()
-    tot_in, tot_cache = sum(a["useful_tokens"] for a in agents), sum(a["cache_read_tokens"] for a in agents)
+    tot_useful, tot_cache = sum(a["useful_tokens"] for a in agents), sum(a["cache_read_tokens"] for a in agents)
+    tot_prompt = sum(int(a.get("input_tokens") if a.get("input_tokens") is not None else a["useful_tokens"]) for a in agents) + tot_cache
     win = detail.get("window") if isinstance(detail.get("window"), dict) else {}
     last_step = max((int(ag.get("last_step_index") or -1) for ag in raw_agents if isinstance(ag, dict)), default=-1)
     selected_session = {
@@ -775,8 +768,8 @@ def project_session_detail_to_live(
         "summary": {
             "total_agents": len(agents), "active_agents": 0, "waiting_agents": 0,
             "done_agents": sum(1 for a in agents if a["status"] == "done"), "error_agents": sum(1 for a in agents if a["status"] == "error"),
-            "useful_tokens": tot_in, "cache_read_tokens": tot_cache,
-            "cache_hit_pct": round((tot_cache / (tot_in + tot_cache)) * 100.0, 2) if (tot_in + tot_cache) > 0 else 0.0,
+            "useful_tokens": tot_useful, "cache_read_tokens": tot_cache,
+            "cache_hit_pct": round((tot_cache / tot_prompt) * 100.0, 2) if tot_prompt > 0 else 0.0,
             "max_context_tokens": max((a["max_context_tokens"] for a in agents), default=0),
             "context_tokens": agents[0]["context_tokens"] if agents else 0, "thinking_est_tokens": sum(a["thinking_est_tokens"] for a in agents),
             "llm_calls": sum(a["llm_calls"] for a in agents), "tool_calls": sum(a["tool_calls"] for a in agents),

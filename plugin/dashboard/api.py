@@ -138,13 +138,13 @@ def run_metrics_cli_action(
     conversation_id: str = "",
     slug: str = "",
     target: str = "",
-    label: str = "",
-    project: str = "",
-    note: str = "",
+    label: Optional[str] = None,
+    project: Optional[str] = None,
+    note: Optional[str] = None,
     reason: str = "",
     workspace: str = "",
     full: bool = False,
-    purge_reports: bool = False,
+    purge_reports: bool = True,
     gravity_home: Optional[Path] = None,
     metrics_home: Optional[Path] = None,
     brain_dir: Optional[Path] = None,
@@ -182,9 +182,9 @@ def run_metrics_cli_action(
             "target": clean_target,
             "conversation_id": str(conversation_id or "").strip(),
             "slug": str(slug or "").strip(),
-            "label": str(label or ""),
-            "project": str(project or ""),
-            "note": str(note or ""),
+            "label": None if label is None else str(label),
+            "project": None if project is None else str(project),
+            "note": None if note is None else str(note),
             "reason": str(reason or ""),
             "workspace": str(workspace or ""),
             "full": bool(full),
@@ -216,7 +216,11 @@ def read_metrics_audit(
         return {"found": False, "path": clean_target, "error": str(exc), "spi_fallback": True}
 
     low = rel_path.lower()
-    if low == "code" or low.startswith("code/") or "/code/" in low or low.startswith("audits/code/"):
+    scoped = low.split(":", 1)[1].lstrip("/") if ":" in low else low
+    if any(
+        cand == "code" or cand.startswith(("code/", "audits/code/")) or "/code/" in cand or cand.endswith("/code")
+        for cand in (low, scoped)
+    ):
         return {
             "found": False,
             "path": rel_path,

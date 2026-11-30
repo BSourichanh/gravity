@@ -873,5 +873,72 @@ class TestIsolationT1F1004(unittest.TestCase):
             self.assertIn("Module 'architect' : stub", ov_payload["warnings"])
 
 
+class TestAuditColonCodeAndLiveSpiCache(unittest.TestCase):
+    def test_read_metrics_audit_blocks_scoped_code_and_preserves_none_meta(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _clean_env(), clear=True):
+            g_home = Path(tmp) / "gravity-home"
+            plugins_root = Path(tmp) / "plugins"
+            for bad in ("root0:code/secret.md", "root0:audits/code/secret.md", "root0:code", "code/secret.md"):
+                res = api.read_metrics_audit(bad, gravity_home=g_home, plugin_roots=[plugins_root])
+                self.assertFalse(res["found"], f"Expected rejection for {bad!r}")
+                self.assertIn("forbidden", res["error"].lower())
+
+            captured_params: list[dict[str, object]] = []
+            with mock.patch("dashboard.api.invoke_dashboard_provider", side_effect=lambda *a, **kw: captured_params.append(dict(kw["params"])) or {"ok": True}):
+                api.run_metrics_cli_action("update-meta", slug="s1", label="OnlyLabel", gravity_home=g_home, plugin_roots=[plugins_root])
+            self.assertEqual(captured_params[-1]["label"], "OnlyLabel")
+            self.assertIsNone(captured_params[-1]["project"])
+            self.assertIsNone(captured_params[-1]["note"])
+            self.assertTrue(captured_params[-1]["purge_reports"])
+
+    def test_live_meta_and_workflow_ttl_and_since_signature_cache(self) -> None:
+        from dashboard.providers import live_provider
+
+        live_provider.reset_live_cache()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _clean_env(), clear=True):
+            tmp_path = Path(tmp)
+            g_home = tmp_path / "gravity-home"
+            brain = tmp_path / "brain"
+            cid = "11111111-2222-3333-4444-555555555555"
+            tpath = brain / cid / ".system_generated" / "logs" / "transcript.jsonl"
+            tpath.parent.mkdir(parents=True)
+            tpath.write_text(json.dumps({"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:00Z"}) + "\n", encoding="utf-8")
+
+            calls: list[tuple[str, str, str]] = []
+            clock = [100.0]
+
+            def _fake_invoke(mod_id: str, *, view: str = "", since_signature: str = "", **_: object) -> dict[str, object]:
+                calls.append((mod_id, view, since_signature))
+                if view == "live-meta":
+                    if since_signature == "lm-1":
+                        return {"changed": False, "unchanged": True, "signature": "lm-1"}
+                    return {"ok": True, "active_captures": {}, "session_meta": {}, "recorded_by_cid": {}, "recent_archived": [], "signature": "lm-1"}
+                if view == "workflow":
+                    if since_signature == "wf-1":
+                        return {"changed": False, "unchanged": True, "signature": "wf-1"}
+                    return {"available": True, "changed": True, "unchanged": False, "signature": "wf-1", "stage": "build", "progress": "1/2"}
+                return {"spi_fallback": True}
+
+            with (
+                mock.patch("dashboard.providers.live_provider.invoke_dashboard_provider", side_effect=_fake_invoke),
+                mock.patch("dashboard.providers.live_provider.time.monotonic", side_effect=lambda: clock[0]),
+            ):
+                s1 = api.get_live_session_state(gravity_home=g_home, brain_dir=brain, plugin_roots=[])
+                self.assertEqual(s1["workflow"]["stage"], "build")
+                self.assertEqual(calls, [("metrics", "live-meta", ""), ("workflow", "workflow", "")])
+
+                # Within 5s TTL -> 0 SPI subprocess invocations
+                clock[0] = 102.5
+                s2 = api.get_live_session_state(since_signature=s1["signature"], gravity_home=g_home, brain_dir=brain, plugin_roots=[])
+                self.assertTrue(s2["unchanged"])
+                self.assertEqual(len(calls), 2)
+
+                # Past 5s TTL -> passes since_signature and reuses cached data on unchanged=True
+                clock[0] = 106.0
+                s3 = api.get_live_session_state(since_signature=s1["signature"], gravity_home=g_home, brain_dir=brain, plugin_roots=[])
+                self.assertTrue(s3["unchanged"])
+                self.assertEqual(calls[2:], [("metrics", "live-meta", "lm-1"), ("workflow", "workflow", "wf-1")])
+
+
 if __name__ == "__main__":
     unittest.main()
