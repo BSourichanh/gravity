@@ -422,6 +422,66 @@ class TestSharedValidator(unittest.TestCase):
         )
         self.assertTrue(rep.ok(strict=True), msg=f"errors={rep.errors}, warnings={rep.warnings}")
 
+    def test_run_agy_plugin_validate_timeout_and_oserror(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_home = tmp_path / "home_dir"
+            fake_home.mkdir()
+            plugin = _make_valid_plugin(tmp_path / ".hidden")
+            to_exc = __import__("subprocess").TimeoutExpired(cmd=["agy"], timeout=1.5, output=b"out", stderr=b"err")
+            with mock.patch.object(vc, "safe_home_dir", return_value=fake_home), mock.patch("subprocess.run", side_effect=to_exc):
+                res_to = vc.run_agy_plugin_validate(plugin, strict=True, agy_bin="/snap/bin/agy", timeout_s=1.5)
+            self.assertEqual(res_to["rc"], 124)
+            self.assertFalse(res_to["ok"])
+            self.assertEqual(res_to["stdout"], "out")
+            self.assertIn("Timeout", res_to["stderr"])
+            self.assertEqual(list(fake_home.glob("gravity-validate-*")), [])
+
+            with mock.patch.object(vc, "safe_home_dir", return_value=fake_home), mock.patch("subprocess.run", side_effect=OSError("no exec")):
+                res_os = vc.run_agy_plugin_validate(plugin, strict=True, agy_bin="/snap/bin/agy")
+            self.assertEqual(res_os["rc"], 127)
+            self.assertFalse(res_os["ok"])
+            self.assertIn("no exec", res_os["stderr"])
+
+    def test_no_duplicate_encoding_errors_pruned_walk_and_fix_python_cmd_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            plugin = _make_valid_plugin(tmp_path)
+            # Introduce BOM+CRLF on plugin.json and SKILL.md -> must be reported once per file, not duplicated
+            pj = plugin / "plugin.json"
+            pj.write_bytes(b"\xef\xbb\xbf" + pj.read_bytes().replace(b"\n", b"\r\n"))
+            sk = plugin / "skills" / "demo-plugin" / "SKILL.md"
+            sk.write_bytes(b"\xef\xbb\xbf" + sk.read_bytes().replace(b"\n", b"\r\n"))
+            # Ignored .git directory with bad file must be pruned by os.walk
+            git_dir = plugin / ".git" / "objects"
+            git_dir.mkdir(parents=True)
+            (git_dir / "junk.md").write_bytes(b"\xef\xbb\xbfModule 01\r\n")
+
+            rep = vc.validate_plugin_tree(plugin)
+            pj_boms = [e for e in rep.errors if "plugin.json" in e and "BOM UTF-8" in e]
+            pj_lfs = [e for e in rep.errors if "plugin.json" in e and "fins de ligne LF" in e]
+            sk_boms = [e for e in rep.errors if "SKILL.md" in e and "BOM UTF-8" in e]
+            self.assertEqual(len(pj_boms), 1, msg=rep.errors)
+            self.assertEqual(len(pj_lfs), 1, msg=rep.errors)
+            self.assertEqual(len(sk_boms), 1, msg=rep.errors)
+            self.assertFalse(any(".git" in e for e in rep.errors))
+
+            # fix_python_cmd rejects invalid JSON and symlinks cleanly
+            _write_lf(plugin / "hooks.json", "{bad json")
+            with mock.patch.object(vc, "has_real_python3", return_value=False):
+                bad_json_res = vc.fix_python_cmd(plugin)
+            self.assertFalse(bad_json_res["ok"])
+            self.assertIn("hooks.json invalide", bad_json_res["error"])
+
+            (plugin / "hooks.json").unlink()
+            ext = tmp_path / "ext.json"
+            _write_lf(ext, "{}\n")
+            os.symlink(ext, plugin / "hooks.json")
+            with mock.patch.object(vc, "has_real_python3", return_value=False):
+                sym_res = vc.fix_python_cmd(plugin)
+            self.assertFalse(sym_res["ok"])
+            self.assertIn("Lien symbolique", sym_res["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

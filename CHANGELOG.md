@@ -6,6 +6,12 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 ## [Unreleased]
 
 ### Fixed
+- **[TASK-AUD-06] Parcours `os.walk` mono-passe, `TimeoutExpired`, `installer_core` & `_shared` (`SPEC-AUD-01`) :**
+  - `shared/gravity_shared/validator_core.py` (et projection `plugin/_shared/validator_core.py` + `plugin/.shared_manifest.json`) : parcours `os.walk` mono-passe élaguant `SKIP_DIRS` (`.git`, `__pycache__`, `node_modules`, `.venv`, `venv`) sans doublon d'erreur encodage/BOM/LF dans `validate_plugin_tree`/`_scan_text_hygiene`, gestion `(subprocess.TimeoutExpired, OSError)` (`rc=124`/`127`) dans `run_agy_plugin_validate`, et garde symlink/`JSONDecodeError` dans `fix_python_cmd` (`< 800 L`).
+  - `shared/gravity_shared/installer_core.py` (et projection `plugin/_shared/installer_core.py`) : rejet explicite des symlinks/jonctions source + `symlinks=True` dans `install_copy`, remplacement de `assert target_dir is not None` par un garde explicite et suppression via `_best_effort_remove` dans `uninstall_plugin` (`< 800 L`).
+  - `scripts/audit_checks.py` : élagage `SKIP_DIRS` via `os.walk` dans `_iter_repo_files`/`_collect_plugin_hashes`, détection unifiée `\r` (`b"\r"` en plus de `b"\r\n"`), généralisation `is_symlink_or_junction` et état `in_fence` Markdown conforme dans `_scan_rule_contradictions` (`< 800 L`).
+  - Extension des suites `tests/test_shared_validator.py`, `tests/test_shared_installer.py` et `tests/test_audit_ecosystem.py`.
+
 - **[TASK-AUD-05] Durcissement sécurité Core (`bundle`/`updater`/`doctor`/`init_env`) & perf audit (`SPEC-AUD-01`) :**
   - `plugin/core/bundle.py` : validation pré-`.resolve()` de `$GRAVITY_HOME` via `resolve_gravity_home_raw()` dans `set_drive_dir`/`export_bundle`/`import_bundle`, lecture streamée `zf.open` bornée contre les ZIP-bombs (`MAX_MANIFEST_BYTES = 2 MiB`, `MAX_ENTRY_UNCOMPRESSED_BYTES`, `MAX_BUNDLE_UNCOMPRESSED_BYTES`), `os.fsync` avant `os.replace` à l'export, et verrou `bundle.lock` + backup/rollback atomique à la restauration (`< 800 L`).
   - `plugin/core/updater.py` : garde symlink pré-`.resolve()` via `resolve_gravity_home_raw()` dans `_sources_path`/`run_update`, inspection via `git status --porcelain=v2 --branch` et `fetch` parallèle (`ThreadPoolExecutor`), suppression des doubles lectures/écritures `sources.json` et `inst_manifest`, et suppression de la contrainte `repo_dir.name == "gravity"` pour la parité SSOT (`< 800 L`).

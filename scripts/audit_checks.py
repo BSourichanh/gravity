@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -78,8 +79,8 @@ def read_utf8_text(
     payload = raw[len(UTF8_BOM) :] if (require_no_bom and raw.startswith(UTF8_BOM)) else raw
     if require_no_bom and raw.startswith(UTF8_BOM):
         errors.append(f"{label} : BOM UTF-8 interdit.")
-    if require_lf and b"\r\n" in raw:
-        errors.append(f"{label} : fins de ligne CRLF interdites (LF requis).")
+    if require_lf and b"\r" in raw:
+        errors.append(f"{label} : fins de ligne CRLF/CR interdites (LF requis).")
     try:
         return payload.decode("utf-8"), size
     except UnicodeDecodeError as exc:
@@ -199,19 +200,22 @@ def collect_ast_literals(trees: Sequence[ast.AST]) -> tuple[set[str], set[bytes]
     return str_lits, bytes_lits
 
 
+def _update_fence_state(line: str, in_fence: bool, fchar: str, flen: int) -> tuple[bool, str, int, bool]:
+    if (fm := MD_FENCE_RE.match(line)):
+        marker = fm.group(1)
+        if not in_fence:
+            return True, marker[0], len(marker), True
+        if marker[0] == fchar and len(marker) >= flen and line.strip() == marker:
+            return False, "", 0, True
+    return in_fence, fchar, flen, False
+
+
 def count_h2_sections(md_text: str) -> int:
     """Count top-level Markdown `##` headings outside fenced code blocks."""
     count, in_fence, fchar, flen = 0, False, "", 0
     for line in md_text.splitlines():
-        if (fm := MD_FENCE_RE.match(line)):
-            marker = fm.group(1)
-            if not in_fence:
-                in_fence, fchar, flen = True, marker[0], len(marker)
-                continue
-            if marker[0] == fchar and len(marker) >= flen and line.strip() == marker:
-                in_fence = False
-                continue
-        if not in_fence and H2_HEADING_RE.match(line):
+        in_fence, fchar, flen, is_fence = _update_fence_state(line, in_fence, fchar, flen)
+        if not is_fence and not in_fence and H2_HEADING_RE.match(line):
             count += 1
     return count
 
@@ -382,15 +386,8 @@ def _extract_markdown_targets(md_text: str) -> list[str]:
     targets: list[str] = []
     in_fence, fchar, flen = False, "", 0
     for line in md_text.splitlines():
-        if (fm := MD_FENCE_RE.match(line)):
-            marker = fm.group(1)
-            if not in_fence:
-                in_fence, fchar, flen = True, marker[0], len(marker)
-                continue
-            if marker[0] == fchar and len(marker) >= flen and line.strip() == marker:
-                in_fence = False
-                continue
-        if in_fence:
+        in_fence, fchar, flen, is_fence = _update_fence_state(line, in_fence, fchar, flen)
+        if is_fence or in_fence:
             continue
         for match in MD_LINK_RE.finditer(INLINE_CODE_RE.sub("", line)):
             raw_target = match.group(1).strip()
@@ -434,18 +431,26 @@ def audit_markdown_links(repo_dir: Path, errors: list[str]) -> dict[str, Any]:
 
 
 def _iter_repo_files(repo_dir: Path, exts: frozenset[str], *, skip_tests: bool = False, skip_archive: bool = False) -> list[Path]:
+    if is_symlink_or_junction(repo_dir) or not repo_dir.is_dir():
+        return []
     found: list[Path] = []
-    for path in sorted(repo_dir.rglob("*")):
-        if path.is_symlink() or not path.is_file():
-            continue
-        rel = path.relative_to(repo_dir)
-        if any(p in SKIP_DIRS for p in rel.parts) or (skip_archive and any(p in ARCHIVE_DIRS for p in rel.parts)):
-            continue
-        if (rel.parts and rel.parts[0] == ".agents") or (skip_tests and rel.parts and rel.parts[0] == "tests"):
-            continue
-        if path.suffix.lower() in exts:
-            found.append(path)
-    return found
+    for cur_root, dirnames, filenames in os.walk(repo_dir, topdown=True, followlinks=False):
+        cur_path = Path(cur_root)
+        is_top = cur_path == repo_dir
+        kept: list[str] = []
+        for d in sorted(dirnames):
+            if d in SKIP_DIRS or (skip_archive and d in ARCHIVE_DIRS):
+                continue
+            if is_top and (d == ".agents" or (skip_tests and d == "tests")):
+                continue
+            if not is_symlink_or_junction(cur_path / d):
+                kept.append(d)
+        dirnames[:] = kept
+        for fname in sorted(filenames):
+            fp = cur_path / fname
+            if not is_symlink_or_junction(fp) and fp.is_file() and fp.suffix.lower() in exts:
+                found.append(fp)
+    return sorted(found)
 
 
 def audit_encoding_hygiene(repo_dir: Path, errors: list[str]) -> dict[str, Any]:
@@ -453,25 +458,9 @@ def audit_encoding_hygiene(repo_dir: Path, errors: list[str]) -> dict[str, Any]:
     files, err_before, violations = _iter_repo_files(repo_dir, ENCODING_EXTS), len(errors), []
     for fpath in files:
         rel_lbl = fpath.relative_to(repo_dir).as_posix()
-        try:
-            raw = fpath.read_bytes()
-        except OSError as exc:
-            errors.append(f"INT-03 : {rel_lbl} illisible ({exc}).")
-            violations.append(rel_lbl)
-            continue
-        bad = False
-        if raw.startswith(UTF8_BOM):
-            errors.append(f"INT-03 : {rel_lbl} : BOM UTF-8 interdit.")
-            raw, bad = raw[len(UTF8_BOM) :], True
-        if b"\r\n" in raw:
-            errors.append(f"INT-03 : {rel_lbl} : fins de ligne CRLF interdites (LF requis).")
-            bad = True
-        try:
-            raw.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            errors.append(f"INT-03 : {rel_lbl} : encodage UTF-8 invalide ({exc}).")
-            bad = True
-        if bad:
+        before = len(errors)
+        read_utf8_text(fpath, f"INT-03 : {rel_lbl}", errors)
+        if len(errors) > before:
             violations.append(rel_lbl)
     return {"ok": len(errors) == err_before, "files_checked": len(files), "violations": violations}
 
@@ -544,14 +533,16 @@ def _is_win_adapt_json(rel_posix: str) -> bool:
 
 
 def _collect_plugin_hashes(root: Path) -> dict[str, Path]:
-    if not root.is_dir():
+    if is_symlink_or_junction(root) or not root.is_dir():
         return {}
     out: dict[str, Path] = {}
-    for fp in sorted(root.rglob("*")):
-        if not fp.is_symlink() and fp.is_file():
-            rel = fp.relative_to(root)
-            if "__pycache__" not in rel.parts and fp.suffix.lower() not in (".pyc", ".pyo") and fp.name != ".DS_Store":
-                out[rel.as_posix()] = fp
+    for cur_root, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        cur_path = Path(cur_root)
+        dirnames[:] = [d for d in sorted(dirnames) if d not in SKIP_DIRS and not is_symlink_or_junction(cur_path / d)]
+        for fname in sorted(filenames):
+            fp = cur_path / fname
+            if not is_symlink_or_junction(fp) and fp.is_file() and fp.suffix.lower() not in (".pyc", ".pyo") and fp.name != ".DS_Store":
+                out[fp.relative_to(root).as_posix()] = fp
     return out
 
 
@@ -590,12 +581,10 @@ def _scan_rule_contradictions(repo_name: str, repo_dir: Path) -> list[str]:
     if (skills_dir := repo_dir / "plugin" / "skills").is_dir():
         targets.extend(sorted(skills_dir.glob("*/SKILL.md")))
     for path in targets:
-        rel_lbl, in_fence = f"{repo_name}/{path.relative_to(repo_dir).as_posix()}", False
+        rel_lbl, in_fence, fchar, flen = f"{repo_name}/{path.relative_to(repo_dir).as_posix()}", False, "", 0
         for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
-            if MD_FENCE_RE.match(line):
-                in_fence = not in_fence
-                continue
-            if in_fence or not line.strip():
+            in_fence, fchar, flen, is_fence = _update_fence_state(line, in_fence, fchar, flen)
+            if is_fence or in_fence or not line.strip():
                 continue
             if _BRIDGE_PROACTIVE_RE.search(line) and not _NEG_RE.search(line):
                 findings.append(f"{rel_lbl}:{lineno} : directive Bridge proactive sans garde-fou humain.")

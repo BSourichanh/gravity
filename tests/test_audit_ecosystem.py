@@ -633,6 +633,52 @@ class TestAuditEcosystem(unittest.TestCase):
             self.assertEqual(p_imp.returncode, 0, msg=p_imp.stderr)
             self.assertEqual(p_imp.stdout.strip(), str(root / ".gemini" / "config" / "plugins"))
 
+    def test_os_walk_prunes_git_cr_detection_fence_state_and_sync_shared_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repos = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect")
+            for name in repos:
+                _create_compliant_repo(root, name, with_rules=(name != "gravity-workflow"))
+            _seed_shared_sync(root, repos)
+
+            # Files inside .git/, node_modules/, .venv/ must be pruned without traversal
+            gr = root / "gravity"
+            (gr / ".git" / "objects" / "aa").mkdir(parents=True)
+            (gr / ".git" / "objects" / "aa" / "bad.py").write_bytes(b"\xef\xbb\xbfP = '/home/alice/x'\r\n")
+            (gr / "node_modules" / "pkg").mkdir(parents=True)
+            (gr / "node_modules" / "pkg" / "bad.json").write_bytes(b"{}\r")
+
+            # 4-backtick outer fence containing a 3-backtick inner fence must keep in_fence=True
+            _write_lf(
+                gr / "AGENTS.md",
+                (
+                    "# gravity\n\n## A\n````markdown\n```text\ndev direct sur main\n```\n````\n\n"
+                    "## B\nOK.\n\n## C\nOK.\n"
+                ),
+            )
+            with mock.patch.object(ae._ac.os, "walk", wraps=ae._ac.os.walk) as m_walk:
+                files = ae._ac._iter_repo_files(gr, ae._ac.ENCODING_EXTS)
+            self.assertFalse(any(".git" in p.parts or "node_modules" in p.parts for p in files))
+            self.assertGreaterEqual(m_walk.call_count, 1)
+
+            # Standalone CR (\r without \n) must be rejected by INT-03
+            (gr / "plugin" / "cr_only.md").write_bytes(b"# title\rline2\r")
+            p_cr = _run_auditor(["--repos-root", str(root), "--repos", "gravity", "--json"])
+            self.assertEqual(p_cr.returncode, 1)
+            rep_cr = json.loads(p_cr.stdout)["repos"][0]
+            self.assertIn("INT-03", "\n".join(rep_cr["errors"]))
+            self.assertEqual(json.loads(p_cr.stdout)["cross_repo"]["contradictions"], [])
+            (gr / "plugin" / "cr_only.md").unlink()
+
+            # Parity between audit_checks.check_shared_sync and sync_shared.sync_shared_plugins
+            if str(REPO_ROOT / "scripts") not in sys.path:
+                sys.path.insert(0, str(REPO_ROOT / "scripts"))
+            import sync_shared
+            ssot = gr / "shared" / "gravity_shared"
+            self.assertTrue(sync_shared.sync_shared_plugins(ssot, root, check=True)["ok"])
+            p_ok = _run_auditor(["--repos-root", str(root), "--strict", "--json"])
+            self.assertEqual(p_ok.returncode, 0, msg=p_ok.stdout + p_ok.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

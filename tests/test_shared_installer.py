@@ -346,6 +346,31 @@ class TestSharedInstaller(unittest.TestCase):
             self.assertEqual(ic.run_installer(spec, ["--scope", "workspace"]), 2)
             self.assertEqual(ic.run_installer(spec, ["--method", "agy", "--target", str(tmp_path / "x")]), 2)
 
+    def test_install_copy_rejects_nested_symlink_and_uninstall_handles_junction_and_none(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            plugin = _make_mini_plugin(tmp_path / "src", "demo-plugin")
+            spec = ic.InstallSpec(plugin_name="demo-plugin", plugin_source=plugin, record_sources=False)
+
+            outside = tmp_path / "outside"
+            outside.mkdir()
+            (outside / "secret.txt").write_text("keep", encoding="utf-8")
+            os.symlink(outside / "secret.txt", plugin / "leak_link.txt")
+
+            target = tmp_path / "installed" / "demo-plugin"
+            self.assertEqual(ic.install_copy(spec, target, skip_validate=True), 1)
+            self.assertFalse(target.exists())
+
+            (plugin / "leak_link.txt").unlink()
+            self.assertEqual(ic.install_copy(spec, target, skip_validate=True), 0)
+            # Simulate junction/symlink inside installed plugin dir; uninstall must remove link without touching outside
+            os.symlink(outside, target / "junction_sub")
+            self.assertEqual(ic.uninstall_plugin(spec, target), 0)
+            self.assertFalse(target.exists())
+            self.assertTrue((outside / "secret.txt").is_file())
+            # Explicit guard when target_dir is None
+            self.assertEqual(ic.uninstall_plugin(spec, None, method="copy"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
