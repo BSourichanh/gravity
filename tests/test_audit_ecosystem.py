@@ -579,6 +579,60 @@ class TestAuditEcosystem(unittest.TestCase):
                 m_direct.assert_not_called()
                 m_stage.assert_called_once_with(outside_dir / "plugin", strict=True, agy_bin=snap_agy, timeout_s=30.0)
 
+    def test_verify_parallel_runs_check_installed_static_checks_and_safe_home_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repos = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect")
+            plugins_dir = root / "installed-plugins"
+            for name in repos:
+                repo = _create_compliant_repo(root, name, with_rules=(name != "gravity-workflow"))
+                _write_lf(repo / "tests" / "test_ok.py", "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n")
+                shutil.copytree(repo / "plugin", plugins_dir / name)
+
+            fake_bin = root / "fake-bin"
+            _install_fake_agy(fake_bin)
+            env_agy = {"PATH": str(fake_bin) + os.pathsep + os.environ.get("PATH", "")}
+
+            p_ok = _run_auditor(
+                ["--repos-root", str(root), "--verify-parallel", "--strict", "--check-installed", "--plugins-dir", str(plugins_dir), "--json"],
+                env_overrides=env_agy,
+            )
+            self.assertEqual(p_ok.returncode, 0, msg=p_ok.stdout + p_ok.stderr)
+            out_ok = json.loads(p_ok.stdout)
+            self.assertTrue(out_ok["ok"])
+            self.assertTrue(out_ok["check_installed"])
+            self.assertEqual(out_ok["summary"]["checks_passed"], 12)
+            self.assertTrue(out_ok["repos"][0]["static_checks"]["installed_sync"]["ok"])
+
+            # Installed plugin drift must fail even when --verify-parallel is active
+            _write_lf(plugins_dir / "gravity-metrics" / "README.md", "# Drifted\n")
+            p_drift = _run_auditor(
+                ["--repos-root", str(root), "--verify-parallel", "--strict", "--check-installed", "--plugins-dir", str(plugins_dir), "--json"],
+                env_overrides=env_agy,
+            )
+            self.assertEqual(p_drift.returncode, 1)
+            out_drift = json.loads(p_drift.stdout)
+            self.assertFalse(out_drift["ok"])
+            gm_errs = "\n".join(next(r for r in out_drift["repos"] if r["repo"] == "gravity-metrics")["errors"])
+            self.assertIn("INT-05", gm_errs)
+
+            # Importing audit_ecosystem when Path.home() raises RuntimeError falls back to safe_home_dir()
+            clean_env = {k: v for k, v in os.environ.items() if k != "HOME"}
+            clean_env["USERPROFILE"] = str(root)
+            clean_env["PYTHONDONTWRITEBYTECODE"] = "1"
+            imp_cmd = (
+                "import sys; from pathlib import Path; from unittest import mock; "
+                f"sys.path.insert(0, {str(REPO_ROOT / 'scripts')!r}); "
+                "p = mock.patch.object(Path, 'home', side_effect=RuntimeError('no home')); p.start(); "
+                "import audit_ecosystem as ae; p.stop(); print(ae.DEFAULT_PLUGINS_DIR)"
+            )
+            p_imp = subprocess.run(
+                [sys.executable, "-B", "-c", imp_cmd],
+                capture_output=True, text=True, env=clean_env, timeout=15, check=False,
+            )
+            self.assertEqual(p_imp.returncode, 0, msg=p_imp.stderr)
+            self.assertEqual(p_imp.stdout.strip(), str(root / ".gemini" / "config" / "plugins"))
+
 
 if __name__ == "__main__":
     unittest.main()

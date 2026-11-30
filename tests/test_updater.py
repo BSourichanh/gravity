@@ -10,7 +10,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = REPO_ROOT / "plugin"
@@ -539,6 +542,85 @@ class TestUpdater(unittest.TestCase):
             self.assertEqual(p_upd.returncode, 0, msg=p_upd.stderr or p_upd.stdout)
             self.assertIn("Gravity Core — Update", p_upd.stdout)
             self.assertIn("[unlinked] gravity", p_upd.stdout)
+
+    def test_symlink_gravity_home_env_rejected_porcelain_v2_and_parallel_fetch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            real_target = tmp_path / "real-gh"
+            real_target.mkdir()
+            sym_home = tmp_path / "sym-gh"
+            try:
+                sym_home.symlink_to(real_target, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                return
+
+            with mock.patch.dict(os.environ, {"GRAVITY_HOME": str(sym_home)}):
+                with self.assertRaises(ValueError):
+                    updater.load_sources_registry()
+                with self.assertRaises(ValueError):
+                    updater.write_sources_registry(sym_home, {"sources": {}})
+                with self.assertRaises(ValueError):
+                    updater.run_update(plugins_dirs=[], check_only=True)
+            self.assertEqual(list(real_target.rglob("*")), [])
+
+            # Offline inspect_git_repo uses a single `git status --porcelain=v2 --branch` call
+            plugins_dir = tmp_path / "plugins"
+            repos_root = tmp_path / "repos"
+            remotes = tmp_path / "remotes"
+            pushers = tmp_path / "pushers"
+            gravity_home = tmp_path / "gh"
+            worktree_repo = repos_root / "gravity-worktree-clone"
+            comp_repo = repos_root / "gravity-comp"
+            _create_module_repo(worktree_repo, mod_id="core", plugin_name="gravity", version="0.3.0", with_init_env=True)
+            _seed_shared_snapshot(worktree_repo, with_ssot_sync=True)
+            _create_module_repo(comp_repo, mod_id="comp", plugin_name="gravity-comp", version="0.1.0")
+            _install_plugin_copy(worktree_repo, plugins_dir)
+            _install_plugin_copy(comp_repo, plugins_dir)
+            s_core = _init_git_with_remote(worktree_repo, remotes / "gravity.git", pushers / "gravity")
+            s_comp = _init_git_with_remote(comp_repo, remotes / "gravity-comp.git", pushers / "gravity-comp")
+
+            git_cmds: list[tuple[str, ...]] = []
+            orig_run_git = updater._run_git
+
+            def _spy_git(repo_dir: Path, args: list[str] | tuple[str, ...], **kw: object) -> subprocess.CompletedProcess[str]:
+                git_cmds.append(tuple(args))
+                return orig_run_git(repo_dir, args, **kw)
+
+            with mock.patch.object(updater, "_run_git", side_effect=_spy_git):
+                st = updater.inspect_git_repo(worktree_repo, offline=True)
+            self.assertEqual(st["status"], "up_to_date")
+            self.assertEqual(git_cmds, [("status", "--porcelain=v2", "--branch")])
+
+            # Parallel fetch across multiple repos
+            updater.write_sources_registry(
+                gravity_home,
+                {
+                    "sources": {
+                        "gravity": {"plugin_name": "gravity", "repo_dir": str(worktree_repo), "git_sha": s_core},
+                        "gravity-comp": {"plugin_name": "gravity-comp", "repo_dir": str(comp_repo), "git_sha": s_comp},
+                    }
+                },
+            )
+            seen_threads: set[int] = set()
+            barrier = threading.Barrier(2, timeout=5)
+            orig_inspect = updater._inspect_module_git
+
+            def _parallel_inspect(mod: dict, src: dict | None, *, offline: bool) -> dict:
+                seen_threads.add(threading.get_ident())
+                barrier.wait()
+                return orig_inspect(mod, src, offline=offline)
+
+            with mock.patch.object(updater, "_inspect_module_git", side_effect=_parallel_inspect):
+                p_par, rc_par = updater.run_update(gravity_home=gravity_home, plugins_dirs=[plugins_dir], check_only=True)
+            self.assertEqual(rc_par, 0)
+            self.assertEqual(len(seen_threads), 2)
+            self.assertEqual(len(p_par["results"]), 2)
+
+            # _verify_shared_sync_for_repo checks SSOT parity even when repo_dir.name != "gravity"
+            (worktree_repo / "shared" / "gravity_shared" / "atomic_io.py").write_text("# drifted ssot\n", encoding="utf-8")
+            sync_ok, sync_err = updater._verify_shared_sync_for_repo(worktree_repo, plugins_dir / "gravity")
+            self.assertFalse(sync_ok)
+            self.assertIn("SSOT drift", sync_err or "")
 
 
 if __name__ == "__main__":

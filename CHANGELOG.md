@@ -5,6 +5,15 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 
 ## [Unreleased]
 
+### Fixed
+- **[TASK-AUD-05] Durcissement sécurité Core (`bundle`/`updater`/`doctor`/`init_env`) & perf audit (`SPEC-AUD-01`) :**
+  - `plugin/core/bundle.py` : validation pré-`.resolve()` de `$GRAVITY_HOME` via `resolve_gravity_home_raw()` dans `set_drive_dir`/`export_bundle`/`import_bundle`, lecture streamée `zf.open` bornée contre les ZIP-bombs (`MAX_MANIFEST_BYTES = 2 MiB`, `MAX_ENTRY_UNCOMPRESSED_BYTES`, `MAX_BUNDLE_UNCOMPRESSED_BYTES`), `os.fsync` avant `os.replace` à l'export, et verrou `bundle.lock` + backup/rollback atomique à la restauration (`< 800 L`).
+  - `plugin/core/updater.py` : garde symlink pré-`.resolve()` via `resolve_gravity_home_raw()` dans `_sources_path`/`run_update`, inspection via `git status --porcelain=v2 --branch` et `fetch` parallèle (`ThreadPoolExecutor`), suppression des doubles lectures/écritures `sources.json` et `inst_manifest`, et suppression de la contrainte `repo_dir.name == "gravity"` pour la parité SSOT (`< 800 L`).
+  - `plugin/core/doctor.py` : échappement `$` (`` `$ ``) dans `_ps_quote`, étape 3 du plan de migration portable (`python3 "<PLUGIN_ROOT>/scripts/init_env.py" --check`), parallélisation `ThreadPoolExecutor` des probes SPI-1 `health` (`inspect_modules_health_ro`), et remontée explicite des erreurs/fallbacks des providers en `WARN` au lieu de masquer par `"OK"` (`< 800 L`).
+  - `plugin/scripts/init_env.py` : contrôle `is_symlink_or_junction` sur chaque `mod["resolved_home"]` / cible brute `env_override` avant `mkdir` dans `run_environment`, et suppression de l'alias inutilisé `_enrich_module_homes` (`< 800 L`).
+  - `scripts/audit_ecosystem.py` : utilisation de `safe_home_dir()` pour `DEFAULT_PLUGINS_DIR` à l'import, et exécution des contrôles statiques, cross-repo et `--check-installed` (`INT-05`) conjointement à `--verify-parallel` (`< 800 L`).
+  - Extension des suites `tests/test_bundle.py`, `tests/test_updater.py`, `tests/test_migration_plan.py`, `tests/test_init_env.py` et `tests/test_audit_ecosystem.py`.
+
 ### Added
 - **[TASK-UX-14] Enrichissement UI Metrics/Projets/Système & garde-fous `validate.py` (`SPEC-UX-04`) :**
   - `plugin/mcp/ui/metrics_views_js.py` : réutilisation de `_kvList`/`resolveWorkspaceKind` (`charts_js.py`), suppression de la fabrication `llm_calls * 1000` (consommation stricte `by_workspace` / `by_project.useful_tokens`), sparkline KPI #2 différenciée (`llm_calls`), inspecteur `#g-session-inspector` sticky avant l'arbre dans le slide-over, deltas colorés dans le comparateur A/B, bouton `Réinitialiser les filtres`, correction du compteur `Toutes (total_matching)`, `aria-label` sur `#g-metrics-q` et les champs d'édition, lecteur Markdown pure-DOM (`#`, `-`, fenced code) pour `auditData`, et suppression des listeners `document` dupliqués (`< 800 L`).

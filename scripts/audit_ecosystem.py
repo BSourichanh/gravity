@@ -31,7 +31,7 @@ try:
 except ImportError:
     import audit_checks as _ac  # type: ignore[no-redef]
 
-from _shared.path_safety import is_symlink_or_junction  # noqa: E402
+from _shared.path_safety import is_symlink_or_junction, safe_home_dir  # noqa: E402
 from _shared.validator_core import run_agy_plugin_validate  # noqa: E402
 
 UTF8_BOM = _ac.UTF8_BOM
@@ -55,7 +55,7 @@ read_utf8_text = _ac.read_utf8_text
 
 REPO_ROOT = _SCRIPT_DIR.parent
 DEFAULT_REPOS_ROOT = REPO_ROOT.parent
-DEFAULT_PLUGINS_DIR = Path.home() / ".gemini" / "config" / "plugins"
+DEFAULT_PLUGINS_DIR = safe_home_dir() / ".gemini" / "config" / "plugins"
 DEFAULT_REPOS: tuple[str, ...] = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect")
 VERIFY_PARALLEL_MAX_WORKERS = 4
 VERIFY_CMD_TIMEOUT_SECONDS = 300.0
@@ -595,28 +595,50 @@ def audit_ecosystem(
     verify_parallel: bool = False,
 ) -> dict[str, Any]:
     """Audit or parallel-verify all requested Gravity repositories under repos_root."""
-    if verify_parallel:
-        return verify_ecosystem_parallel(repos_root, repos, strict=strict)
     repo_reports = [
         audit_repo(name, repos_root / name, check_installed=check_installed, plugins_dir=plugins_dir, repos_root=repos_root)
         for name in repos
     ]
     cross_repo = audit_cross_repo(repo_reports, repos_root, required_repos=DEFAULT_REPOS)
-    total_errors = sum(len(r["errors"]) for r in repo_reports) + len(cross_repo["errors"])
-    total_warnings = sum(len(r["warnings"]) for r in repo_reports) + len(cross_repo["warnings"])
-    return {
-        "ok": total_errors == 0 and (not strict or total_warnings == 0),
-        "strict": strict, "repos_root": str(repos_root), "repos": repo_reports, "cross_repo": cross_repo,
-        "summary": {
-            "repo_count": len(repo_reports),
-            "pass_count": sum(1 for r in repo_reports if r["status"] == "PASS"),
-            "warn_count": sum(1 for r in repo_reports if r["status"] == "WARN"),
-            "fail_count": sum(1 for r in repo_reports if r["status"] == "FAIL"),
-            "total_errors": total_errors, "total_warnings": total_warnings,
-            "cross_repo_errors": len(cross_repo["errors"]), "cross_repo_warnings": len(cross_repo["warnings"]),
-            "rules_total_bytes": cross_repo["rules_total_bytes"],
-        },
-    }
+    static_errors = sum(len(r["errors"]) for r in repo_reports) + len(cross_repo["errors"])
+    static_warnings = sum(len(r["warnings"]) for r in repo_reports) + len(cross_repo["warnings"])
+
+    if not verify_parallel:
+        return {
+            "ok": static_errors == 0 and (not strict or static_warnings == 0),
+            "strict": strict, "repos_root": str(repos_root), "repos": repo_reports, "cross_repo": cross_repo,
+            "summary": {
+                "repo_count": len(repo_reports),
+                "pass_count": sum(1 for r in repo_reports if r["status"] == "PASS"),
+                "warn_count": sum(1 for r in repo_reports if r["status"] == "WARN"),
+                "fail_count": sum(1 for r in repo_reports if r["status"] == "FAIL"),
+                "total_errors": static_errors, "total_warnings": static_warnings,
+                "cross_repo_errors": len(cross_repo["errors"]), "cross_repo_warnings": len(cross_repo["warnings"]),
+                "rules_total_bytes": cross_repo["rules_total_bytes"],
+            },
+        }
+
+    par_report = verify_ecosystem_parallel(repos_root, repos, strict=strict)
+    static_by_repo = {r["repo"]: r for r in repo_reports}
+    for item in par_report["repos"]:
+        if (srep := static_by_repo.get(str(item.get("repo") or ""))) is not None:
+            item["static_checks"] = srep["checks"]
+            item["warnings"] = list(srep["warnings"])
+            item["errors"] = [*(item.get("errors") or []), *srep["errors"]]
+            item["ok"] = bool(item.get("ok")) and not item["errors"] and (not strict or not item["warnings"])
+            item["status"] = "PASS" if item["ok"] else ("WARN" if item["warnings"] else "FAIL")
+
+    pass_count = sum(1 for r in par_report["repos"] if r.get("ok"))
+    total_errors = sum(len(r.get("errors") or []) for r in par_report["repos"]) + len(cross_repo["errors"])
+    par_ok = bool(par_report.get("ok")) and total_errors == 0 and (not strict or static_warnings == 0)
+    par_report.update({"ok": par_ok, "check_installed": check_installed, "cross_repo": cross_repo})
+    par_report["summary"].update({
+        "pass_count": pass_count, "fail_count": len(par_report["repos"]) - pass_count,
+        "total_errors": total_errors, "total_warnings": static_warnings,
+        "cross_repo_errors": len(cross_repo["errors"]), "cross_repo_warnings": len(cross_repo["warnings"]),
+        "rules_total_bytes": cross_repo["rules_total_bytes"],
+    })
+    return par_report
 
 
 def _fmt_table(headers: tuple[str, ...], rows: list[tuple[str, ...]]) -> list[str]:
@@ -670,13 +692,17 @@ def format_verify_parallel_report(report: dict[str, Any]) -> str:
         *_fmt_table(headers, rows),
     ]
     for item in report.get("repos") or []:
-        if not (errs := item.get("errors") or []):
+        errs, warns = item.get("errors") or [], item.get("warnings") or []
+        if not errs and not warns:
             continue
-        lines.extend(["", f"[{item.get('repo')}] ({item.get('status')})", *(f"  [ERROR] {e}" for e in errs)])
+        lines.extend(["", f"[{item.get('repo')}] ({item.get('status')})", *(f"  [ERROR] {e}" for e in errs), *(f"  [WARN]  {w}" for w in warns)])
         for cname in ("validate", "agy", "unittest"):
             cres = (item.get("checks") or {}).get(cname) or {}
             if not cres.get("ok") and (tail := cres.get("stderr_tail") or cres.get("stdout_tail") or ""):
                 lines.extend([f"  [{cname} tail]", *(f"    {ln}" for ln in tail.splitlines())])
+    cross = report.get("cross_repo") or {}
+    if cross.get("errors") or cross.get("warnings"):
+        lines.extend(["", f"[cross-repo] (rules_total={cross.get('rules_total_bytes', 0)} o)", *(f"  [ERROR] {e}" for e in cross.get("errors") or []), *(f"  [WARN]  {w}" for w in cross.get("warnings") or [])])
     s = report.get("summary") or {}
     lines.extend(["", f"[{'PASS' if report.get('ok') else 'FAIL'}] {s.get('pass_count', 0)}/{s.get('repo_count', 0)} dépôts validés en parallèle ({s.get('checks_passed', 0)}/{s.get('checks_total', 0)} vérifs OK, erreurs={s.get('total_errors', 0)}, durée={float(report.get('duration_s') or 0.0):.2f}s)."])
     return "\n".join(lines)

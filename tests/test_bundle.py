@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -381,6 +382,97 @@ class TestBundleExportImport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bundle.import_bundle(sym_zip, gravity_home=target_home)
             self.assertFalse(target_home.exists())
+
+    def test_rejects_symlink_gravity_home_env_without_mutation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            real_target = tmp_path / "real-gravity"
+            real_target.mkdir()
+            sym_home = tmp_path / "sym-gravity"
+            try:
+                sym_home.symlink_to(real_target, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                return
+            drive_dir = tmp_path / "drive"
+            drive_dir.mkdir()
+            zip_path = tmp_path / "dummy.zip"
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("manifest.json", json.dumps({"schema_version": 1, "entries": []}))
+
+            with mock.patch.dict(os.environ, {"GRAVITY_HOME": str(sym_home)}):
+                with self.assertRaises(ValueError):
+                    bundle.set_drive_dir(drive_dir)
+                with self.assertRaises(ValueError):
+                    bundle.export_bundle(out=tmp_path / "out.zip")
+                with self.assertRaises(ValueError):
+                    bundle.import_bundle(zip_path)
+            self.assertEqual(list(real_target.rglob("*")), [])
+
+    def test_import_zip_bomb_limits_and_write_rollback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            target_home = tmp_path / "target-home"
+
+            # 1) Manifest exceeding MAX_MANIFEST_BYTES rejected before parsing
+            big_manifest_zip = tmp_path / "big-manifest.zip"
+            with zipfile.ZipFile(big_manifest_zip, "w") as zf:
+                zf.writestr("manifest.json", json.dumps({"schema_version": 1, "entries": [], "pad": "x" * 512}))
+            with mock.patch.object(bundle, "MAX_MANIFEST_BYTES", 128):
+                with self.assertRaisesRegex(ValueError, "size limit"):
+                    bundle.import_bundle(big_manifest_zip, gravity_home=target_home)
+
+            # 2) Single entry exceeding MAX_ENTRY_UNCOMPRESSED_BYTES rejected
+            p1 = b"a" * 80
+            p2 = b"b" * 50
+            bomb_zip = tmp_path / "entry-bomb.zip"
+            man1 = {
+                "schema_version": 1,
+                "entries": [{"arcname": "metrics/a.txt", "target_rel": "metrics/a.txt", "size": len(p1), "sha256": hashlib.sha256(p1).hexdigest()}],
+            }
+            with zipfile.ZipFile(bomb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("manifest.json", json.dumps(man1))
+                zf.writestr("metrics/a.txt", p1)
+            with mock.patch.object(bundle, "MAX_ENTRY_UNCOMPRESSED_BYTES", 64):
+                with self.assertRaisesRegex(ValueError, "exceeds limit"):
+                    bundle.import_bundle(bomb_zip, gravity_home=target_home)
+
+            # 3) Cumulative entries exceeding MAX_BUNDLE_UNCOMPRESSED_BYTES rejected
+            multi_zip = tmp_path / "total-bomb.zip"
+            man2 = {
+                "schema_version": 1,
+                "entries": [
+                    {"arcname": "metrics/a.txt", "target_rel": "metrics/a.txt", "size": len(p2), "sha256": hashlib.sha256(p2).hexdigest()},
+                    {"arcname": "metrics/b.txt", "target_rel": "metrics/b.txt", "size": len(p2), "sha256": hashlib.sha256(p2).hexdigest()},
+                ],
+            }
+            with zipfile.ZipFile(multi_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("manifest.json", json.dumps(man2))
+                zf.writestr("metrics/a.txt", p2)
+                zf.writestr("metrics/b.txt", p2)
+            with mock.patch.object(bundle, "MAX_BUNDLE_UNCOMPRESSED_BYTES", 80):
+                with self.assertRaisesRegex(ValueError, "total decompression limit"):
+                    bundle.import_bundle(multi_zip, gravity_home=target_home)
+
+            # 4) Write failure mid-restore triggers rollback of overwritten & created files
+            existing = target_home / "metrics" / "a.txt"
+            existing.parent.mkdir(parents=True)
+            existing.write_bytes(b"original-content\n")
+
+            real_write = bundle.write_bytes_atomic
+            calls = [0]
+
+            def _flaky_write(path: Path, data: bytes, **kw: object) -> Path:
+                calls[0] += 1
+                if calls[0] == 2:
+                    raise OSError("simulated disk full")
+                return real_write(path, data, **kw)
+
+            with mock.patch.object(bundle, "write_bytes_atomic", side_effect=_flaky_write):
+                with self.assertRaises(OSError):
+                    bundle.import_bundle(multi_zip, gravity_home=target_home)
+
+            self.assertEqual(existing.read_bytes(), b"original-content\n")
+            self.assertFalse((target_home / "metrics" / "b.txt").exists())
 
 
 if __name__ == "__main__":

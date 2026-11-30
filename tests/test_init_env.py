@@ -1097,14 +1097,14 @@ class TestInitEnvCLI(unittest.TestCase):
             self.assertEqual(res_no_view["status"], "OK")
             self.assertEqual(res_no_view["summary"], "home présent")
 
-            # 3) spi_fallback=True -> generic safe fallback
+            # 3) spi_fallback=True -> surfaces WARN with error instead of masking as OK
             res_spi_fb = doctor._inspect_module_health_ro(
                 mod_base,
                 health_provider_fn=lambda mid, **kw: {"available": False, "spi_fallback": True, "error": "timeout"},
             )
-            self.assertEqual(res_spi_fb["status"], "OK")
-            self.assertEqual(res_spi_fb["summary"], "home présent")
-            self.assertEqual(res_spi_fb["warnings"], [])
+            self.assertEqual(res_spi_fb["status"], "WARN")
+            self.assertIn("timeout", res_spi_fb["summary"])
+            self.assertTrue(any("timeout" in w for w in res_spi_fb["warnings"]))
 
             # 4) Valid SPI-1 --view health response & propagation of gravity_home/plugin_roots/home_dir
             seen_kwargs: dict[str, object] = {}
@@ -1164,6 +1164,51 @@ class TestInitEnvCLI(unittest.TestCase):
             with redirect_stdout(buf_cli_guide):
                 init_env._print_guide_report(guide_payload)
             self.assertEqual(buf_cli_guide.getvalue(), guide_str + "\n")
+
+    def test_init_rejects_symlink_module_subdir_and_env_override_before_mkdir(self) -> None:
+        self.assertFalse(hasattr(init_env, "_enrich_module_homes"))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_home = tmp_path / "user-home"
+            fake_home.mkdir()
+            plugins_dir = tmp_path / "plugins"
+            shutil.copytree(REPO_ROOT / "plugin", plugins_dir / "gravity", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            _create_fake_module(plugins_dir, "metrics", "gravity-metrics", "GRAVITY_METRICS_HOME")
+
+            outside = tmp_path / "outside-target"
+            outside.mkdir()
+
+            # 1) Module subdir under gravity_home is a symlink -> rejected before creating core/ or modules.json
+            g_home_sub = tmp_path / "gh-subdir"
+            g_home_sub.mkdir()
+            try:
+                os.symlink(outside, g_home_sub / "metrics", target_is_directory=True)
+            except (OSError, NotImplementedError):
+                return
+
+            with mock.patch.dict(os.environ, _isolated_env(fake_home), clear=True):
+                res_sub, rc_sub = init_env.run_environment(
+                    gravity_home=g_home_sub, plugins_dirs=[plugins_dir], home_dir=fake_home,
+                )
+            self.assertEqual(rc_sub, 1)
+            self.assertFalse(res_sub["ok"])
+            self.assertIn("symlink", res_sub["error"].lower())
+            self.assertFalse((g_home_sub / "core").exists())
+            self.assertEqual(list(outside.rglob("*")), [])
+
+            # 2) env_override points to a symlink -> rejected before creating core/ or modules.json
+            g_home_env = tmp_path / "gh-env"
+            sym_override = tmp_path / "sym-metrics-override"
+            os.symlink(outside, sym_override, target_is_directory=True)
+            with mock.patch.dict(os.environ, _isolated_env(fake_home, {"GRAVITY_METRICS_HOME": str(sym_override)}), clear=True):
+                res_env, rc_env = init_env.run_environment(
+                    gravity_home=g_home_env, plugins_dirs=[plugins_dir], home_dir=fake_home,
+                )
+            self.assertEqual(rc_env, 1)
+            self.assertFalse(res_env["ok"])
+            self.assertIn("symlink", res_env["error"].lower())
+            self.assertFalse(g_home_env.exists())
+            self.assertEqual(list(outside.rglob("*")), [])
 
 
 if __name__ == "__main__":

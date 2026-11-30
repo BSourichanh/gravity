@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 import os
@@ -33,7 +34,7 @@ MIN_ANTIGRAVITY_MCP_APP_VERSION: tuple[int, int, int] = (2, 34, 0)
 
 def _resolve_shell(shell: str) -> str: return ("powershell" if os.name == "nt" else "bash") if shell == "auto" else shell
 def _resolve_base_home(home_dir: Optional[Path]) -> Path: return (safe_home_dir() if home_dir is None else Path(home_dir)).expanduser().resolve()
-def _ps_quote(value: str) -> str: return value.replace("`", "``").replace('"', '`"')
+def _ps_quote(value: str) -> str: return value.replace("`", "``").replace('"', '`"').replace("$", "`$")
 
 
 def _scan_result(
@@ -111,6 +112,7 @@ def _build_shell_steps(
 ) -> list[dict[str, Any]]:
     """Build 4 non-destructive manual migration steps for powershell or bash."""
     src_str, dst_str, bkp_str, bkp_par = str(source_path), str(target_path), str(backup_path), str(backup_path.parent)
+    init_script = PLUGIN_ROOT / "scripts" / "init_env.py"
     if shell == "powershell":
         q_src, q_dst, q_bkp, q_par = _ps_quote(src_str), _ps_quote(dst_str), _ps_quote(bkp_str), _ps_quote(bkp_par)
         s1 = f'New-Item -ItemType Directory -Force -Path "{q_par}" | Out-Null; Copy-Item -Path "{q_src}" -Destination "{q_bkp}" -Recurse'
@@ -119,17 +121,19 @@ def _build_shell_steps(
             f'$rel = $_.FullName.Substring("{q_src}".Length).TrimStart("\\","/"); $out = Join-Path "{q_dst}" $rel; '
             f'if (-not (Test-Path $out)) {{ New-Item -ItemType Directory -Force -Path (Split-Path $out -Parent) | Out-Null; Copy-Item -Path $_.FullName -Destination $out }} }}'
         ) if is_dir else f'New-Item -ItemType Directory -Force -Path "{q_dst}" | Out-Null; $out = Join-Path "{q_dst}" "{_ps_quote(source_path.name)}"; if (-not (Test-Path $out)) {{ Copy-Item -Path "{q_src}" -Destination $out }}'
+        s3 = f'python3 "{_ps_quote(str(init_script))}" --check'
         s4 = f'# Remove-Item -Recurse -Force "{q_src}"'
     else:
         q_src, q_dst, q_bkp, q_par, q_dst_sl = shlex.quote(src_str), shlex.quote(dst_str), shlex.quote(bkp_str), shlex.quote(bkp_par), shlex.quote(f"{dst_str}/")
         s1 = f"mkdir -p {q_par} && cp -a {q_src} {q_bkp}"
         s2 = f"mkdir -p {q_dst} && cp -n -r {shlex.quote(f'{src_str}/.')} {q_dst_sl}" if is_dir else f"mkdir -p {q_dst} && cp -n {q_src} {q_dst_sl}"
+        s3 = f"python3 {shlex.quote(str(init_script))} --check"
         s4 = f"# rm -rf {q_src}"
     copy_note = "Conflicts detected: existing target files will be skipped; compare and merge manually." if conflict else "No collisions detected; existing target files will never be overwritten."
     return [
         {"step": 1, "kind": "backup", "description": "Create a timestamped backup before any migration.", "command": s1},
         {"step": 2, "kind": "copy", "description": copy_note, "command": s2},
-        {"step": 3, "kind": "verify", "description": "Verify module contracts and environment health (read-only).", "command": "python scripts/init_env.py --check"},
+        {"step": 3, "kind": "verify", "description": "Verify module contracts and environment health (read-only).", "command": s3},
         {"step": 4, "kind": "cleanup", "description": "Manual cleanup only after verifying migrated data (commented out by default).", "command": s4},
     ]
 
@@ -313,9 +317,21 @@ def _generic_module_health(mod_home: Path) -> tuple[str, str, list[str]]:
     return "OK", ("home présent" if mod_home.is_dir() else "home non initialisé"), []
 
 
-def _parse_spi_health_response(res: Any, mod_home: Path) -> tuple[str, str, list[str]]:
-    if not isinstance(res, dict) or res.get("spi_fallback"):
-        return _generic_module_health(mod_home)
+def _parse_spi_health_response(res: Any, mod_home: Path, *, mod_id: str = "") -> tuple[str, str, list[str]]:
+    prefix = f"Module '{mod_id}' : " if mod_id else ""
+    if not isinstance(res, dict):
+        return "WARN", "réponse probe health invalide", [f"{prefix}réponse SPI-1 health invalide (objet JSON attendu)."]
+    if res.get("spi_fallback"):
+        err = str(res.get("error") or "").strip()
+        raw_warns = res.get("warnings")
+        warns = [str(w) for w in raw_warns if isinstance(w, str) and w.strip()] if isinstance(raw_warns, list) else []
+        msg = err or "probe SPI-1 health indisponible"
+        if not warns:
+            warns = [f"{prefix}{msg}"]
+        elif err and not any(err in w for w in warns):
+            warns.append(f"{prefix}{err}")
+        summary = f"probe health en échec ({err})" if err else "probe health indisponible"
+        return "WARN", summary, warns
     raw_status = str(res.get("status") or "").strip().upper()
     if raw_status not in ("OK", "WARN", "ERR"):
         raw_status = "OK" if res.get("ok", True) else "WARN"
@@ -362,12 +378,44 @@ def _inspect_module_health_ro(
                 plugin_roots=plugin_roots,
                 home_dir=home_dir,
             )
-        except Exception:
-            spi_res = None
-        status, summary, warns = _parse_spi_health_response(spi_res, mod_home)
+        except Exception as exc:
+            status, summary, warns = "WARN", "erreur probe health", [f"Module '{mod_id}' : probe SPI-1 health en échec ({exc})."]
+        else:
+            status, summary, warns = _parse_spi_health_response(spi_res, mod_home, mod_id=mod_id)
     else:
         status, summary, warns = _generic_module_health(mod_home)
     return {**base, "status": status, "summary": summary, "warnings": warns, "errors": []}
+
+
+def inspect_modules_health_ro(
+    modules: Sequence[dict[str, Any]],
+    *,
+    plugin_root: Path = PLUGIN_ROOT,
+    gravity_home: Optional[Path] = None,
+    plugin_roots: Optional[Sequence[Path]] = None,
+    home_dir: Optional[Path] = None,
+    health_provider_fn: Optional[Callable[..., dict[str, Any]]] = None,
+) -> list[dict[str, Any]]:
+    """Inspect all modules read-only, parallelizing SPI-1 health probes across modules."""
+    mod_list = list(modules)
+    if not mod_list:
+        return []
+
+    def _probe(mod: dict[str, Any]) -> dict[str, Any]:
+        return _inspect_module_health_ro(
+            mod,
+            plugin_root=plugin_root,
+            gravity_home=gravity_home,
+            plugin_roots=plugin_roots,
+            home_dir=home_dir,
+            health_provider_fn=health_provider_fn,
+        )
+
+    probe_count = sum(1 for m in mod_list if m.get("valid") and _module_declares_health_view(m))
+    if health_provider_fn is not None and probe_count > 1:
+        with ThreadPoolExecutor(max_workers=min(4, probe_count)) as pool:
+            return list(pool.map(_probe, mod_list))
+    return [_probe(m) for m in mod_list]
 
 
 def _collect_doctor_warnings(
@@ -383,27 +431,25 @@ def _collect_doctor_warnings(
 ) -> list[str]:
     """Collect non-blocking read-only warnings for valid discovered modules and MCP dashboard."""
     warnings: list[str] = []
-    has_core = False
-    for mod in modules:
-        if not mod.get("valid"):
-            continue
-        if mod.get("id") == "core" or mod.get("plugin_name") == "gravity":
-            has_core = True
-        if inspected_health is None:
-            warnings.extend(
-                _inspect_module_health_ro(
-                    mod,
-                    plugin_root=plugin_root,
-                    gravity_home=gravity_home,
-                    plugin_roots=plugin_roots,
-                    home_dir=home_dir,
-                    health_provider_fn=health_provider_fn,
-                )["warnings"]
-            )
-    if inspected_health is not None:
-        for item in inspected_health:
-            if item.get("status") != "ERR" or not item.get("errors"):
-                warnings.extend(item.get("warnings") or [])
+    has_core = any(
+        mod.get("valid") and (mod.get("id") == "core" or mod.get("plugin_name") == "gravity")
+        for mod in modules
+    )
+    effective_health = (
+        inspected_health
+        if inspected_health is not None
+        else inspect_modules_health_ro(
+            [mod for mod in modules if mod.get("valid")],
+            plugin_root=plugin_root,
+            gravity_home=gravity_home,
+            plugin_roots=plugin_roots,
+            home_dir=home_dir,
+            health_provider_fn=health_provider_fn,
+        )
+    )
+    for item in effective_health:
+        if item.get("status") != "ERR" or not item.get("errors"):
+            warnings.extend(item.get("warnings") or [])
     if not has_core:
         warnings.extend(diagnose_mcp_dashboard(plugin_root)["errors"])
     app_info = app_version if app_version is not None else _detect_antigravity_app_version()

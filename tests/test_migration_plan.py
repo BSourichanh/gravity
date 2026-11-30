@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -137,7 +138,9 @@ class TestMigrationPlan(unittest.TestCase):
             self.assertEqual(len(steps_ps), 4)
             self.assertIn("gravity-legacy-backup", steps_ps[0]["command"])
             self.assertIn("Copy-Item", steps_ps[1]["command"])
-            self.assertIn("python scripts/init_env.py --check", steps_ps[2]["command"])
+            self.assertTrue(steps_ps[2]["command"].startswith("python3 "))
+            self.assertIn("init_env.py", steps_ps[2]["command"])
+            self.assertIn("--check", steps_ps[2]["command"])
             self.assertTrue(steps_ps[3]["command"].lstrip().startswith("#"))
 
             # Bash JSON + human
@@ -160,7 +163,9 @@ class TestMigrationPlan(unittest.TestCase):
             steps_bash = out_bash["plans"][0]["steps"]
             self.assertIn("gravity-legacy-backup", steps_bash[0]["command"])
             self.assertIn("cp -n", steps_bash[1]["command"])
-            self.assertIn("python scripts/init_env.py --check", steps_bash[2]["command"])
+            self.assertTrue(steps_bash[2]["command"].startswith("python3 "))
+            self.assertIn("init_env.py", steps_bash[2]["command"])
+            self.assertIn("--check", steps_bash[2]["command"])
             self.assertTrue(steps_bash[3]["command"].lstrip().startswith("#"))
 
             # Strictly zero disk writes
@@ -336,6 +341,55 @@ class TestMigrationPlan(unittest.TestCase):
         with redirect_stdout(buf_cli):
             init_env._print_migration_plan_report(conflict_payload)
         self.assertEqual(buf_cli.getvalue(), rendered + "\n")
+
+    def test_ps_quote_escapes_dollar_and_parallel_health_probes_surface_errors(self) -> None:
+        plugin_root = REPO_ROOT / "plugin"
+        if str(plugin_root) not in sys.path:
+            sys.path.insert(0, str(plugin_root))
+        from core import doctor  # noqa: E402
+
+        self.assertEqual(doctor._ps_quote('C:\\$env\\a`b"c'), 'C:\\`$env\\a``b`"c')
+        plan = doctor.build_migration_plan(
+            legacy_homes=[{"name": "gravity-metrics", "target_module": "metrics", "path": "/tmp/$HOME/legacy", "is_dir": True}],
+            modules=[],
+            gravity_home=Path("/tmp/$GRAVITY/home"),
+            home_dir=Path("/tmp/$USER"),
+            shell="powershell",
+        )
+        self.assertIn("`$HOME", plan["plans"][0]["steps"][0]["command"])
+        self.assertIn("`$GRAVITY", plan["plans"][0]["steps"][1]["command"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            mods = [
+                {
+                    "id": mid,
+                    "plugin_name": f"gravity-{mid}",
+                    "version": "1.0.0",
+                    "valid": True,
+                    "commands": [f"/gravity-{mid}"],
+                    "resolved_home": str(tmp_path / mid),
+                    "dashboard": {"provider_script": "scripts/dashboard_provider.py", "views": ["health"]},
+                }
+                for mid in ("architect", "metrics", "workflow")
+            ]
+            barrier = threading.Barrier(3, timeout=5)
+
+            def _probe(mod_id: str, **_: object) -> dict[str, object]:
+                barrier.wait()
+                if mod_id == "architect":
+                    raise RuntimeError("boom-arch")
+                if mod_id == "metrics":
+                    return {"available": False, "spi_fallback": True, "error": "timeout"}
+                return {"ok": True, "status": "OK", "summary": "healthy", "warnings": []}
+
+            results = doctor.inspect_modules_health_ro(mods, health_provider_fn=_probe)
+            by_id = {r["id"]: r for r in results}
+            self.assertEqual(by_id["architect"]["status"], "WARN")
+            self.assertIn("boom-arch", "\n".join(by_id["architect"]["warnings"]))
+            self.assertEqual(by_id["metrics"]["status"], "WARN")
+            self.assertIn("timeout", "\n".join(by_id["metrics"]["warnings"]))
+            self.assertEqual(by_id["workflow"]["status"], "OK")
 
 
 if __name__ == "__main__":

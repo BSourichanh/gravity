@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Any, Callable, Optional, Sequence
@@ -43,7 +44,18 @@ from core.registry import (  # noqa: E402
     write_modules_registry,
 )
 
-_enrich_module_homes = enrich_module_homes
+
+def _raw_module_home(mod: dict[str, Any], raw_home: Path) -> Optional[Path]:
+    storage = mod.get("storage") or {}
+    env_override = storage.get("env_override")
+    if isinstance(env_override, str) and env_override.strip():
+        override_val = os.environ.get(env_override.strip(), "").strip()
+        if override_val:
+            return Path(override_val).expanduser()
+    subdir = storage.get("subdir")
+    if isinstance(subdir, str) and subdir.strip():
+        return raw_home / subdir.strip()
+    return None
 
 
 def _print_dashboard_report(payload: dict[str, Any]) -> None:
@@ -162,6 +174,18 @@ def run_environment(
             symlink_err = f"Refusing symlink or junction core directory: {raw_core_dir}"
         elif is_symlink_or_junction(raw_registry_path) or is_symlink_or_junction(registry_path):
             symlink_err = f"Refusing symlink or junction registry file: {raw_registry_path}"
+        else:
+            for mod in modules:
+                if not mod.get("valid"):
+                    continue
+                raw_mod_target = _raw_module_home(mod, raw_home)
+                if raw_mod_target is not None and is_symlink_or_junction(raw_mod_target):
+                    symlink_err = f"Refusing symlink or junction module home ({mod.get('id')}): {raw_mod_target}"
+                    break
+                res_mod_home = mod.get("resolved_home")
+                if res_mod_home and is_symlink_or_junction(Path(res_mod_home)):
+                    symlink_err = f"Refusing symlink or junction module home ({mod.get('id')}): {res_mod_home}"
+                    break
         if symlink_err is not None:
             return {
                 "mode": mode,

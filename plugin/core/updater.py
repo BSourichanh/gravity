@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -19,7 +20,7 @@ if str(PLUGIN_ROOT) not in sys.path:
 from _shared.atomic_io import write_json_atomic  # noqa: E402
 from _shared.file_lock import exclusive_file_lock  # noqa: E402
 from _shared.path_safety import ensure_safe_dir, is_symlink_or_junction, safe_home_dir  # noqa: E402
-from core.registry import default_plugin_roots, discover_modules, resolve_gravity_home  # noqa: E402
+from core.registry import default_plugin_roots, discover_modules, resolve_gravity_home_raw  # noqa: E402
 
 SOURCES_SCHEMA_VERSION = 1
 CORE_MODULE_ID = "core"
@@ -63,7 +64,10 @@ def _read_json_dict(path: Path) -> Optional[dict[str, Any]]:
 
 
 def _sources_path(gravity_home: Optional[Path] = None) -> Path:
-    base = resolve_gravity_home(gravity_home)
+    raw_base = resolve_gravity_home_raw(gravity_home)
+    if is_symlink_or_junction(raw_base):
+        raise ValueError(f"gravity_home must not be a symlink or junction: {raw_base}")
+    base = raw_base.resolve()
     core_dir = base / "core"
     sources_path = core_dir / "sources.json"
     for p, lbl in ((base, "gravity_home"), (core_dir, "core_dir"), (sources_path, "sources.json")):
@@ -143,12 +147,42 @@ def _run_git(repo_dir: Path, args: Sequence[str], *, timeout: int = GIT_TIMEOUT_
     )
 
 
+def _parse_git_status_v2(stdout: str) -> dict[str, Any]:
+    head_sha: Optional[str] = None
+    branch: Optional[str] = None
+    upstream: Optional[str] = None
+    ahead, behind, has_ab, dirty = 0, 0, False, False
+    for line in stdout.splitlines():
+        if line.startswith("# branch.oid "):
+            oid = line[13:].strip()
+            head_sha = None if (not oid or oid == "(initial)") else oid
+        elif line.startswith("# branch.head "):
+            head = line[14:].strip()
+            branch = None if (not head or head == "(detached)") else head
+        elif line.startswith("# branch.upstream "):
+            up = line[18:].strip()
+            upstream = up or None
+        elif line.startswith("# branch.ab "):
+            parts = line[12:].strip().split()
+            if len(parts) == 2 and parts[0].startswith("+") and parts[1].startswith("-"):
+                try:
+                    ahead, behind, has_ab = int(parts[0][1:]), int(parts[1][1:]), True
+                except ValueError:
+                    pass
+        elif line and not line.startswith("#"):
+            dirty = True
+    return {
+        "head_sha": head_sha, "branch": branch, "upstream": upstream,
+        "ahead": ahead, "behind": behind, "has_ab": has_ab, "dirty": dirty,
+    }
+
+
 def _git_head_and_branch(repo_dir: Path) -> tuple[Optional[str], Optional[str]]:
-    sha_proc = _run_git(repo_dir, ["rev-parse", "HEAD"])
-    sha = sha_proc.stdout.strip() if sha_proc.returncode == 0 and sha_proc.stdout.strip() else None
-    br_proc = _run_git(repo_dir, ["symbolic-ref", "--short", "-q", "HEAD"])
-    branch = br_proc.stdout.strip() if br_proc.returncode == 0 and br_proc.stdout.strip() else None
-    return sha, branch
+    st_proc = _run_git(repo_dir, ["status", "--porcelain=v2", "--branch"])
+    if st_proc.returncode != 0:
+        return None, None
+    parsed = _parse_git_status_v2(st_proc.stdout)
+    return parsed["head_sha"], parsed["branch"]
 
 
 def _validate_candidate_repo(
@@ -287,29 +321,26 @@ def inspect_git_repo(repo_dir: Path, *, offline: bool = False) -> dict[str, Any]
         "branch": None, "upstream": None, "ahead": 0, "behind": 0,
         "head_sha": None, "status": "not_git_repo", "ok": True, "error": None,
     }
-    wt_proc = _run_git(repo_dir, ["rev-parse", "--is-inside-work-tree"])
-    if wt_proc.returncode != 0 or wt_proc.stdout.strip() != "true":
-        return info
-
-    head_sha, branch = _git_head_and_branch(repo_dir)
-    info["head_sha"], info["branch"] = head_sha, branch
-
-    st_proc = _run_git(repo_dir, ["status", "--porcelain"])
+    st_proc = _run_git(repo_dir, ["status", "--porcelain=v2", "--branch"])
     if st_proc.returncode != 0:
-        info["error"] = st_proc.stderr.strip() or None
+        stderr_txt = st_proc.stderr.strip()
+        lower_err = stderr_txt.lower()
+        if stderr_txt and "not a git repository" not in lower_err and "must be run in a work tree" not in lower_err:
+            info["error"] = stderr_txt
         return info
-    if st_proc.stdout.strip():
+
+    st = _parse_git_status_v2(st_proc.stdout)
+    info["head_sha"], info["branch"] = st["head_sha"], st["branch"]
+    if st["dirty"]:
         info["status"] = "dirty"
         return info
-    if not branch:
+    if not st["branch"]:
         info["status"] = "detached"
         return info
-
-    up_proc = _run_git(repo_dir, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
-    if up_proc.returncode != 0 or not up_proc.stdout.strip():
+    if not st["upstream"]:
         info["status"] = "no_upstream"
         return info
-    info["upstream"] = up_proc.stdout.strip()
+    info["upstream"] = st["upstream"]
 
     if not offline:
         fetch_proc = _run_git(repo_dir, ["fetch", "--quiet"])
@@ -317,17 +348,19 @@ def inspect_git_repo(repo_dir: Path, *, offline: bool = False) -> dict[str, Any]
             info.update({"status": "error_fetch", "ok": False, "error": fetch_proc.stderr.strip() or f"git fetch failed (exit {fetch_proc.returncode})"})
             return info
 
-    cnt_proc = _run_git(repo_dir, ["rev-list", "--left-right", "--count", "HEAD...@{u}"])
-    if cnt_proc.returncode != 0:
-        info.update({"status": "error_fetch", "ok": False, "error": cnt_proc.stderr.strip() or "Failed to compare HEAD with upstream."})
-        return info
+    if offline and st["has_ab"]:
+        ahead, behind = st["ahead"], st["behind"]
+    else:
+        cnt_proc = _run_git(repo_dir, ["rev-list", "--left-right", "--count", "HEAD...@{u}"])
+        if cnt_proc.returncode != 0:
+            info.update({"status": "error_fetch", "ok": False, "error": cnt_proc.stderr.strip() or "Failed to compare HEAD with upstream."})
+            return info
+        parts = cnt_proc.stdout.strip().split()
+        if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+            info.update({"status": "error_fetch", "ok": False, "error": f"Unexpected rev-list output: {cnt_proc.stdout.strip()!r}"})
+            return info
+        ahead, behind = int(parts[0]), int(parts[1])
 
-    parts = cnt_proc.stdout.strip().split()
-    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
-        info.update({"status": "error_fetch", "ok": False, "error": f"Unexpected rev-list output: {cnt_proc.stdout.strip()!r}"})
-        return info
-
-    ahead, behind = int(parts[0]), int(parts[1])
     info["ahead"], info["behind"] = ahead, behind
     if ahead > 0 and behind > 0:
         info["status"] = "diverged"
@@ -417,22 +450,40 @@ def _verify_shared_sync_for_repo(repo_dir: Path, plugin_dir: Path) -> tuple[bool
     if not any(p.exists() or is_symlink_or_junction(p) for p in (repo_shared, repo_manifest, sync_script, inst_shared, inst_manifest)):
         return True, None
 
-    if sync_script.is_file() and ssot_dir.is_dir() and repo_dir.name == "gravity":
-        proc = run_subprocess_no_shell([sys.executable, "-B", str(sync_script), "--check", "--repos-root", str(repo_dir.parent), "--repos", "gravity", "--json"], cwd=repo_dir, timeout=GIT_TIMEOUT_S)
-        try:
-            chk = json.loads(proc.stdout) if proc.stdout.strip() else None
-        except ValueError:
-            chk = None
-        if proc.returncode != 0 or not isinstance(chk, dict) or not chk.get("ok"):
-            detail = proc.stderr.strip() or proc.stdout.strip() or f"sync_shared.py --check exited {proc.returncode}"
-            return False, f"Shared SSOT drift detected via sync_shared.py --check: {detail}"
+    if sync_script.is_file() and ssot_dir.is_dir():
+        if repo_dir.name == "gravity":
+            proc = run_subprocess_no_shell([sys.executable, "-B", str(sync_script), "--check", "--repos-root", str(repo_dir.parent), "--repos", "gravity", "--json"], cwd=repo_dir, timeout=GIT_TIMEOUT_S)
+            try:
+                chk = json.loads(proc.stdout) if proc.stdout.strip() else None
+            except ValueError:
+                chk = None
+            if proc.returncode != 0 or not isinstance(chk, dict) or not chk.get("ok"):
+                detail = proc.stderr.strip() or proc.stdout.strip() or f"sync_shared.py --check exited {proc.returncode}"
+                return False, f"Shared SSOT drift detected via sync_shared.py --check: {detail}"
+        else:
+            repo_man_data = _read_json_dict(repo_manifest) if (repo_manifest.is_file() and not is_symlink_or_junction(repo_manifest)) else None
+            repo_files = repo_man_data.get("files") if repo_man_data and repo_man_data.get("schema_version") == 1 else None
+            ssot_hashes: dict[str, str] = {}
+            for sfile in sorted(ssot_dir.iterdir(), key=lambda p: p.name):
+                if sfile.name != "__pycache__" and sfile.is_file() and sfile.suffix == ".py" and not is_symlink_or_junction(sfile):
+                    raw_s = sfile.read_bytes()
+                    if raw_s.startswith(b"\xef\xbb\xbf"):
+                        raw_s = raw_s[3:]
+                    norm_s = raw_s.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
+                    ssot_hashes[sfile.name] = hashlib.sha256(norm_s).hexdigest()
+            if not ssot_hashes or repo_files != ssot_hashes:
+                return False, f"Shared SSOT drift detected between {ssot_dir} and {repo_manifest}"
 
     if is_symlink_or_junction(inst_manifest) or not inst_manifest.is_file():
         return False, f"Missing or unsafe .shared_manifest.json in {plugin_dir}"
     raw_man = inst_manifest.read_bytes()
     if raw_man.startswith(b"\xef\xbb\xbf"):
         return False, f"UTF-8 BOM rejected in {inst_manifest}"
-    manifest = _read_json_dict(inst_manifest)
+    try:
+        parsed_man = json.loads(raw_man.decode("utf-8"))
+        manifest = parsed_man if isinstance(parsed_man, dict) else None
+    except (UnicodeDecodeError, ValueError):
+        manifest = None
     files = manifest.get("files") if manifest and manifest.get("schema_version") == 1 else None
     if not isinstance(files, dict) or not files:
         return False, f"Invalid .shared_manifest.json schema in {plugin_dir}"
@@ -522,22 +573,35 @@ def run_update(
     dry_run: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Inspect linked Git repos, pull fast-forward updates fail-isolated, and reinstall targets."""
-    resolved_home = resolve_gravity_home(gravity_home)
+    sources_path, sources_reg = load_sources_registry(gravity_home)
+    resolved_home = sources_path.parent.parent
     roots = [Path(p).expanduser().resolve() for p in (plugins_dirs if plugins_dirs is not None else default_plugin_roots())]
     discovered = discover_modules(roots)
 
-    sources_path, sources_reg = load_sources_registry(resolved_home)
     sources_map: dict[str, dict[str, Any]] = dict(sources_reg.get("sources") or {})
     linked_events, links_changed = _apply_link_overrides(discovered, sources_map, link_paths=link_paths, repos_root=repos_root)
+    sources_dirty = False
     if links_changed and not check_only and not dry_run:
         sources_reg["sources"] = sources_map
-        write_sources_registry(resolved_home, sources_reg)
+        with exclusive_file_lock(sources_path.with_suffix(".lock")):
+            _write_sources_locked(sources_path, sources_reg)
 
     ordered_modules = _filter_and_order_modules(discovered, modules_csv)
-    results = [
-        _inspect_module_git(mod, sources_map.get(str(mod.get("plugin_name") or mod.get("id") or "")), offline=offline)
-        for mod in ordered_modules
-    ]
+    if len(ordered_modules) > 1:
+        with ThreadPoolExecutor(max_workers=min(8, len(ordered_modules))) as pool:
+            results = list(
+                pool.map(
+                    lambda mod: _inspect_module_git(
+                        mod, sources_map.get(str(mod.get("plugin_name") or mod.get("id") or "")), offline=offline,
+                    ),
+                    ordered_modules,
+                )
+            )
+    else:
+        results = [
+            _inspect_module_git(mod, sources_map.get(str(mod.get("plugin_name") or mod.get("id") or "")), offline=offline)
+            for mod in ordered_modules
+        ]
     core_plugin_dir = next(
         (Path(str(mod["plugin_dir"])) for mod in ordered_modules if mod.get("id") == CORE_MODULE_ID and mod.get("plugin_dir")),
         None,
@@ -590,9 +654,9 @@ def run_update(
                 "installed_version": entry["source_version"] or entry["installed_version"], "installed_at": _utc_now_iso(),
             })
             sources_map[pname] = base_src
-            links_changed = True
+            sources_dirty = True
 
-        if links_changed:
+        if sources_dirty:
             with exclusive_file_lock(sources_path.with_suffix(".lock")):
                 latest_reg = _parse_sources_file(sources_path)
                 merged_sources = dict(latest_reg.get("sources") or {})
