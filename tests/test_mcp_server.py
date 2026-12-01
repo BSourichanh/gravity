@@ -441,6 +441,16 @@ class TestMcpServer(unittest.TestCase):
                 json.dumps(
                     {
                         "step_index": 0,
+                        "type": "USER_INPUT",
+                        "status": "DONE",
+                        "created_at": "2026-11-25T11:59:55Z",
+                        "content": "/gravity-workflow build",
+                    }
+                )
+                + "\n"
+                + json.dumps(
+                    {
+                        "step_index": 1,
                         "type": "PLANNER_RESPONSE",
                         "status": "DONE",
                         "created_at": "2026-11-25T12:00:00Z",

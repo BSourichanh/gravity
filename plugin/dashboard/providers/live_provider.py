@@ -29,7 +29,8 @@ from dashboard.providers.live_progress import (
 from dashboard.providers.live_sessions import (
     LIVE_GRAVITY_RECENT_WINDOW_S, LIVE_RECENT_WINDOW_S, MAX_ROOT_SESSIONS,
     append_explicit_root as _append_explicit_root, count_hidden_window_children, discover_brain_sessions,
-    is_candidate_archived as _is_candidate_archived, max_item_epoch as _max_item_epoch, synthetic_archive_root as _synthetic_archive_root,
+    is_candidate_archived as _is_candidate_archived, is_gravity_session_prompt, max_item_epoch as _max_item_epoch,
+    synthetic_archive_root as _synthetic_archive_root,
 )
 from dashboard.providers.spi import invoke_dashboard_provider
 
@@ -49,6 +50,7 @@ _BOARD_CACHE: dict[str, dict[str, Any]] = {}
 _JSON_CACHE: dict[str, dict[str, Any]] = {}
 _WF_CHILD_CACHE: dict[str, tuple[Any, ...]] = {}
 _FIRST_TS_CACHE: dict[str, tuple[int, int, str]] = {}
+_GRAVITY_SESSION_CACHE: dict[str, tuple[int, int, int, bool, int, bytes]] = {}
 _SPI_VIEW_CACHE: dict[tuple[Any, ...], tuple[str, dict[str, Any], float, Any]] = {}
 _CACHE_STATS: dict[str, int] = {"bytes_read": 0, "incremental_reads": 0, "full_reads": 0, "cache_hits": 0}
 
@@ -56,7 +58,7 @@ _CACHE_STATS: dict[str, int] = {"bytes_read": 0, "incremental_reads": 0, "full_r
 def reset_live_cache() -> None:
     """Clear in-memory incremental caches and counters."""
     with _CACHE_LOCK:
-        for cache in (_TRANSCRIPT_CACHE, _WINDOW_TRANSCRIPT_CACHE, _BOARD_CACHE, _JSON_CACHE, _WF_CHILD_CACHE, _FIRST_TS_CACHE, _SPI_VIEW_CACHE):
+        for cache in (_TRANSCRIPT_CACHE, _WINDOW_TRANSCRIPT_CACHE, _BOARD_CACHE, _JSON_CACHE, _WF_CHILD_CACHE, _FIRST_TS_CACHE, _GRAVITY_SESSION_CACHE, _SPI_VIEW_CACHE):
             cache.clear()
         for k in _CACHE_STATS:
             _CACHE_STATS[k] = 0
@@ -441,6 +443,46 @@ def _invoke_spi_cached(
     return res
 
 
+def _has_gravity_cmd_cached(path: Path) -> bool:
+    if (st := _stat_safe(path)) is None:
+        return False
+    key, ino, sz, mt = str(path), int(st.st_ino), int(st.st_size), int(st.st_mtime_ns)
+    if (cached := _GRAVITY_SESSION_CACHE.get(key)):
+        if (cached[0], cached[1], cached[2]) == (ino, sz, mt):
+            _GRAVITY_SESSION_CACHE[key] = _GRAVITY_SESSION_CACHE.pop(key)
+            return cached[3]
+        if cached[0] == ino and cached[3] and sz >= cached[1]:
+            _cache_put(_GRAVITY_SESSION_CACHE, key, (ino, sz, mt, True, cached[4], b""))
+            return True
+    offset, partial = (cached[4], cached[5]) if (cached and cached[0] == ino and sz >= cached[4]) else (0, b"")
+    try:
+        with path.open("rb") as fh:
+            if offset > 0:
+                fh.seek(offset)
+            chunk = fh.read()
+    except OSError:
+        return bool(cached and cached[3])
+    buf = partial + chunk
+    lines = buf.splitlines(keepends=True)
+    new_partial = lines.pop() if lines and not lines[-1].endswith((b"\n", b"\r")) else b""
+    found = False
+    if b"gravity" in buf.lower():
+        for ln in lines:
+            if b"gravity" in ln.lower() and b"USER_INPUT" in ln:
+                line = ln.decode("utf-8", errors="replace").lstrip("\ufeff").strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict) and obj.get("type") == "USER_INPUT" and is_gravity_session_prompt(obj.get("content")):
+                    found = True
+                    break
+    _cache_put(_GRAVITY_SESSION_CACHE, key, (ino, sz, mt, found, offset + len(chunk), b"" if found else new_partial))
+    return found
+
+
 def _discover_brain_sessions(
     brain_root: Path, active_captures: dict[str, Any], session_meta: dict[str, Any], archived_map: dict[str, tuple[str, Optional[float]]], *,
     recent_archived: Sequence[dict[str, Any]] = (), recorded_by_cid: Optional[dict[str, Any]] = None, explicit_cid: str = "",
@@ -448,7 +490,8 @@ def _discover_brain_sessions(
     return discover_brain_sessions(
         brain_root, active_captures, session_meta, archived_map, recent_archived=recent_archived, recorded_by_cid=recorded_by_cid, explicit_cid=explicit_cid,
         read_json_fn=_read_json_cached, collect_wf_file_fn=lambda p, pcid, is_msg: _collect_wf_children_from_file(p, pcid, is_msg_json=is_msg),
-        collect_transcript_wf_fn=_collect_wf_children_from_transcript, first_ts_fn=lambda c: _read_first_transcript_ts(brain_root, c), now_s=datetime.now(timezone.utc).timestamp(),
+        collect_transcript_wf_fn=_collect_wf_children_from_transcript, has_gravity_cmd_fn=_has_gravity_cmd_cached,
+        first_ts_fn=lambda c: _read_first_transcript_ts(brain_root, c), now_s=datetime.now(timezone.utc).timestamp(),
     )
 
 

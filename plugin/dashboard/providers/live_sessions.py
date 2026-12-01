@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import re
 from typing import Any, Callable, Optional, Sequence
 
 from _shared.path_safety import is_symlink_or_junction
-from _shared.transcript_reader import is_worktree_path, parse_iso_ts
+from _shared.transcript_reader import is_worktree_path, normalize_user_prompt, parse_iso_ts
 from dashboard.providers import read_json_ro
 from dashboard.providers.live_progress import find_cycle_root_overrides
 
@@ -16,6 +17,49 @@ MAX_ROOT_SESSIONS, LIVE_RECENT_WINDOW_S, LIVE_GRAVITY_RECENT_WINDOW_S = 25, 6 * 
 _UUID_LIKE_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F-]{12,}$|^[A-Za-z0-9._-]{4,80}$")
 _SUB_TS_KEYS = ("createdAt", "startedAt", "created_at", "started_at")
 _MEM_TS_KEYS = ("created_at", "started_at", "joined_at")
+_GRAVITY_METRICS_CMD_RE = re.compile(r"^/gravity-metrics(?::gravity-metrics)?(?:\s|$)", re.IGNORECASE)
+_GRAVITY_CORE_ONLY_RE = re.compile(r"^/gravity(?::gravity)?(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
+_GRAVITY_CONSULTATIVE_SUBCMDS = frozenset({"status", "doctor", "dashboard", "modules", "help", "overview"})
+_GRAVITY_CMD_RE = re.compile(
+    r"^/(?:gravity-workflow(?::gravity-workflow)?|gravity-architect(?::gravity-architect)?|gravity-bridge(?::gravity-bridge)?|gravity(?::gravity)?(?!\s*$)(?!\s+(?:status|doctor|dashboard|modules|help|overview)(?:\s|$)))(?:\s|$)",
+    re.IGNORECASE,
+)
+
+
+def is_gravity_session_prompt(raw: str) -> bool:
+    """Return True when raw prompt invokes a non-consultative Gravity command."""
+    txt = normalize_user_prompt(raw if isinstance(raw, str) else str(raw or ""))
+    if not _GRAVITY_CMD_RE.match(txt) or _GRAVITY_METRICS_CMD_RE.match(txt):
+        return False
+    if (m_core := _GRAVITY_CORE_ONLY_RE.match(txt)) is not None:
+        rest = (m_core.group(1) or "").strip()
+        if not rest or rest.split(None, 1)[0].strip().lower() in _GRAVITY_CONSULTATIVE_SUBCMDS:
+            return False
+    return True
+
+
+def transcript_has_gravity_cmd(path: Path) -> bool:
+    """Return True when transcript JSONL contains at least one Gravity USER_INPUT command."""
+    if is_symlink_or_junction(path) or not path.is_file():
+        return False
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return False
+    if b"gravity" not in raw.lower():
+        return False
+    for ln in raw.splitlines():
+        if b"gravity" in ln.lower() and b"USER_INPUT" in ln:
+            line = ln.decode("utf-8", errors="replace").lstrip("\ufeff").strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict) and obj.get("type") == "USER_INPUT" and is_gravity_session_prompt(obj.get("content")):
+                return True
+    return False
 
 
 def max_item_epoch(item: dict[str, Any], fallback_ts: str = "") -> Optional[float]:
@@ -138,6 +182,7 @@ def discover_brain_sessions(
     read_json_fn: Optional[Callable[[Path], Any]] = None,
     collect_wf_file_fn: Optional[Callable[[Path, str, bool], dict[str, dict[str, Any]]]] = None,
     collect_transcript_wf_fn: Optional[Callable[[Path, str], frozenset[str]]] = None,
+    has_gravity_cmd_fn: Optional[Callable[[Path], bool]] = None,
     first_ts_fn: Optional[Callable[[str], str]] = None, now_s: Optional[float] = None,
 ) -> tuple[list[dict[str, Any]], Optional[dict[str, Any]]]:
     """Discover Brain root sessions, prioritizing Gravity signals (<6h), multi-agents (<=48h), and collision archives."""
@@ -174,12 +219,17 @@ def discover_brain_sessions(
             has_multi_agent = bool(sub_map) or bool(members_map)
             if not (within_6h or has_multi_agent or cid in active_captures or cid in recent_arch_cids or explicit_hit):
                 continue
+            has_transcript = tpath.is_file() and not is_symlink_or_junction(tpath)
+            is_known_gravity = (cid in active_captures) or (cid in recent_arch_cids) or (cid in archived_map) or (isinstance(recorded_by_cid, dict) and cid in recorded_by_cid)
+            is_gravity = is_known_gravity or (has_transcript and bool((has_gravity_cmd_fn or transcript_has_gravity_cmd)(tpath)))
+            if not (is_gravity or explicit_hit):
+                continue
             strong_ids = {scid for scid in sub_map if scid != cid} | {mcid for m in members_map.values() if (mcid := str(m.get("conversation_id") or "").strip()) not in ("", cid)}
             node_edges = edges.setdefault(cid, set())
             child_cids.update(strong_ids); strong_child_cids.update(strong_ids); node_edges.update(strong_ids)
             wf_ids = _collect_wf_children(sg, cid, collect_wf_file_fn).keys()
             child_cids.update(wf_ids); node_edges.update(wf_ids)
-            if (has_transcript := (tpath.is_file() and not is_symlink_or_junction(tpath))) and collect_transcript_wf_fn is not None:
+            if has_transcript and collect_transcript_wf_fn is not None:
                 tr_ids = collect_transcript_wf_fn(tpath, cid)
                 child_cids.update(tr_ids); node_edges.update(tr_ids)
             if has_transcript or cid in active_captures:
@@ -250,5 +300,6 @@ def discover_brain_sessions(
 __all__ = [
     "LIVE_GRAVITY_RECENT_WINDOW_S", "LIVE_RECENT_WINDOW_S", "MAX_ROOT_SESSIONS",
     "append_explicit_root", "count_hidden_window_children", "discover_brain_sessions",
-    "is_candidate_archived", "max_item_epoch", "synthetic_archive_root",
+    "is_candidate_archived", "is_gravity_session_prompt", "max_item_epoch",
+    "synthetic_archive_root", "transcript_has_gravity_cmd",
 ]

@@ -902,7 +902,11 @@ class TestAuditColonCodeAndLiveSpiCache(unittest.TestCase):
             cid = "11111111-2222-3333-4444-555555555555"
             tpath = brain / cid / ".system_generated" / "logs" / "transcript.jsonl"
             tpath.parent.mkdir(parents=True)
-            tpath.write_text(json.dumps({"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:00Z"}) + "\n", encoding="utf-8")
+            tpath.write_text(
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T09:59:55Z", "content": "/gravity-workflow build"}) + "\n"
+                + json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:00Z"}) + "\n",
+                encoding="utf-8",
+            )
 
             calls: list[tuple[str, str, str]] = []
             clock = [100.0]

@@ -158,7 +158,7 @@ class TestLiveProvider(unittest.TestCase):
             root_cid = "11111111-2222-3333-4444-555555555555"
             tpath = brain / root_cid / ".system_generated" / "logs" / "transcript.jsonl"
             initial_steps = [
-                {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-25T10:00:00Z", "content": "go"},
+                {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-25T10:00:00Z", "content": "/gravity-workflow go"},
                 {
                     "step_index": 1,
                     "type": "PLANNER_RESPONSE",
@@ -371,7 +371,7 @@ class TestLiveProvider(unittest.TestCase):
             _write_jsonl(
                 brain / root_cid / ".system_generated" / "logs" / "transcript.jsonl",
                 [
-                    {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-25T10:00:00Z", "content": "Orchestrate wave"},
+                    {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-25T10:00:00Z", "content": "/gravity-workflow Orchestrate wave"},
                     {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-25T10:00:05Z", "model": "gemini-4-neon-high", "input_tokens": 200, "cache_read_tokens": 0, "output_tokens": 50},
                 ],
             )
@@ -385,7 +385,7 @@ class TestLiveProvider(unittest.TestCase):
             )
             _write_jsonl(
                 brain / read_json_cid / ".system_generated" / "logs" / "transcript.jsonl",
-                [{"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-25T10:04:00Z", "content": "independent session"}],
+                [{"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-25T10:04:00Z", "content": "/gravity-workflow independent session"}],
             )
 
             sg_root = brain / root_cid / ".system_generated"
@@ -448,7 +448,7 @@ class TestLiveProvider(unittest.TestCase):
             for cid in (fresh_cid, arch_cid, stale_cid, cap_stale_cid):
                 _write_jsonl(
                     brain / cid / ".system_generated" / "logs" / "transcript.jsonl",
-                    [{"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2020-01-01T00:00:00Z", "content": cid}],
+                    [{"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2020-01-01T00:00:00Z", "content": f"/gravity-workflow {cid}"}],
                 )
 
             now_ns = int((brain / fresh_cid / ".system_generated" / "logs" / "transcript.jsonl").stat().st_mtime_ns)
@@ -538,7 +538,7 @@ class TestLiveProvider(unittest.TestCase):
                 _write_jsonl(
                     brain / cid / ".system_generated" / "logs" / "transcript.jsonl",
                     [
-                        {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-27T09:00:00Z", "content": cid},
+                        {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-27T09:00:00Z", "content": f"/gravity-workflow {cid}"},
                         {
                             "step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-27T09:05:00Z",
                             "model": "gemini-4-neon-high", "input_tokens": 300, "cache_read_tokens": 700, "output_tokens": 100,
@@ -832,7 +832,10 @@ else:
 
             _write_jsonl(
                 brain / root_cid / ".system_generated" / "logs" / "transcript.jsonl",
-                [{"step_index": 3, "type": "GENERIC", "status": "DONE", "created_at": "2026-11-25T10:00:00Z", "content": f"[agent:builder] Builder W1: running ({wf1_cid})"}],
+                [
+                    {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-25T09:59:55Z", "content": "/gravity-workflow run"},
+                    {"step_index": 3, "type": "GENERIC", "status": "DONE", "created_at": "2026-11-25T10:00:00Z", "content": f"[agent:builder] Builder W1: running ({wf1_cid})"},
+                ],
             )
             _write_jsonl(
                 brain / wf1_cid / ".system_generated" / "logs" / "transcript.jsonl",
@@ -1016,7 +1019,10 @@ else:
             root_cid = "77777777-aaaa-bbbb-cccc-111111111111"
             _write_jsonl(
                 brain / root_cid / ".system_generated" / "logs" / "transcript.jsonl",
-                [{"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-26T00:01:00Z"}],
+                [
+                    {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-26T00:00:55Z", "content": "/gravity-workflow run"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-26T00:01:00Z"},
+                ],
             )
             (m_home / "session_meta.json").write_text(
                 json.dumps({"schema_version": 1, "sessions": {root_cid: {"cwd": str(product_repo), "project": "gravity"}}}),
@@ -1066,7 +1072,10 @@ else:
             root_cid = "88888888-aaaa-bbbb-cccc-111111111111"
             _write_jsonl(
                 brain / root_cid / ".system_generated" / "logs" / "transcript.jsonl",
-                [{"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-27T10:00:00Z"}],
+                [
+                    {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-27T09:59:55Z", "content": "/gravity-architect check"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-27T10:00:00Z"},
+                ],
             )
             (m_home / "active_captures.json").write_text(
                 json.dumps({"schema_version": 1, "captures": {root_cid: {"label": "leaked-cap", "project": "leaked-proj"}}}),
@@ -1251,9 +1260,31 @@ elif a.view == "session-detail":
             too_old_multi_60h_cid = "99999999-0000-0000-0000-000000000007"
             worker_18h_cid = "12121212-0000-0000-0000-000000000008"
             worker_30h_cid = "13131313-0000-0000-0000-000000000009"
+            multi_nongrav_10h_cid = "14141414-0000-0000-0000-000000000010"
+            multi_nongrav_child_cid = "15151515-0000-0000-0000-000000000011"
+            consult_status_cid = "16161616-0000-0000-0000-000000000012"
+            consult_metrics_cid = "17171717-0000-0000-0000-000000000013"
+            meta_only_cid = "18181818-0000-0000-0000-000000000014"
 
-            for cid_i in (bare_fresh_cid, gravity_meta_cid, multi_sub_18h_cid, multi_swarm_30h_cid, simple_10h_cid, arch_multi_12h_cid, too_old_multi_60h_cid, worker_18h_cid, worker_30h_cid):
-                _write_jsonl(brain2 / cid_i / ".system_generated" / "logs" / "transcript.jsonl", [{"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T00:00:00Z"}])
+            gravity_prompts = {
+                gravity_meta_cid: "/gravity-workflow build",
+                multi_sub_18h_cid: "/gravity-architect spec",
+                multi_swarm_30h_cid: "/gravity-workflow swarm",
+                simple_10h_cid: "/gravity-workflow simple",
+                too_old_multi_60h_cid: "/gravity-architect old",
+                consult_status_cid: "/gravity status",
+                consult_metrics_cid: "/gravity-metrics pending",
+            }
+            for cid_i in (
+                bare_fresh_cid, gravity_meta_cid, multi_sub_18h_cid, multi_swarm_30h_cid, simple_10h_cid,
+                arch_multi_12h_cid, too_old_multi_60h_cid, worker_18h_cid, worker_30h_cid,
+                multi_nongrav_10h_cid, multi_nongrav_child_cid, consult_status_cid, consult_metrics_cid, meta_only_cid,
+            ):
+                steps = [{"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T00:00:00Z"}]
+                if cid_i in gravity_prompts:
+                    steps.insert(0, {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T23:59:55Z", "content": gravity_prompts[cid_i]})
+                    steps[1]["step_index"] = 1
+                _write_jsonl(brain2 / cid_i / ".system_generated" / "logs" / "transcript.jsonl", steps)
             (brain2 / multi_sub_18h_cid / ".system_generated" / "subagents").mkdir(parents=True)
             (brain2 / multi_sub_18h_cid / ".system_generated" / "subagents" / f"{worker_18h_cid}.json").write_text(json.dumps({"conversationId": worker_18h_cid, "state": "SUBAGENT_STATE_COMPLETED"}), encoding="utf-8")
             (brain2 / multi_swarm_30h_cid / ".system_generated" / "swarm").mkdir(parents=True)
@@ -1262,11 +1293,14 @@ elif a.view == "session-detail":
             (brain2 / arch_multi_12h_cid / ".system_generated" / "subagents" / "sub-a.json").write_text(json.dumps({"conversationId": "a1a1a1a1-0000-0000-0000-000000000000"}), encoding="utf-8")
             (brain2 / too_old_multi_60h_cid / ".system_generated" / "subagents").mkdir(parents=True)
             (brain2 / too_old_multi_60h_cid / ".system_generated" / "subagents" / "sub-old.json").write_text(json.dumps({"conversationId": "b1b1b1b1-0000-0000-0000-000000000000"}), encoding="utf-8")
+            (brain2 / multi_nongrav_10h_cid / ".system_generated" / "subagents").mkdir(parents=True)
+            (brain2 / multi_nongrav_10h_cid / ".system_generated" / "subagents" / f"{multi_nongrav_child_cid}.json").write_text(json.dumps({"conversationId": multi_nongrav_child_cid, "state": "SUBAGENT_STATE_COMPLETED"}), encoding="utf-8")
 
             now_ns = int((brain2 / bare_fresh_cid / ".system_generated" / "logs" / "transcript.jsonl").stat().st_mtime_ns)
             ages_h = {
                 bare_fresh_cid: 0.02, gravity_meta_cid: 0.5, multi_sub_18h_cid: 18, worker_18h_cid: 18,
                 multi_swarm_30h_cid: 30, worker_30h_cid: 30, simple_10h_cid: 10, arch_multi_12h_cid: 12, too_old_multi_60h_cid: 60,
+                multi_nongrav_10h_cid: 10, multi_nongrav_child_cid: 10, consult_status_cid: 0.1, consult_metrics_cid: 0.15, meta_only_cid: 0.2,
             }
             for cid_i, h in ages_h.items():
                 t_ns = now_ns - int(h * 3600 * 1e9)
@@ -1278,14 +1312,86 @@ elif a.view == "session-detail":
             plugins_root2 = tmp_path / "plugins2"
             _write_spi_plugin(plugins_root2, mod_id="metrics", plugin_name="gravity-metrics", script_body=_LIVE_META_SPI_SCRIPT, views=["metrics", "live-meta"], actions=[])
             (m_home2 / "active_captures.json").write_text(json.dumps({"schema_version": 1, "captures": {}}), encoding="utf-8")
-            (m_home2 / "session_meta.json").write_text(json.dumps({"schema_version": 1, "sessions": {gravity_meta_cid: {"cwd": "/tmp/gravity", "project": "gravity"}}}), encoding="utf-8")
+            (m_home2 / "session_meta.json").write_text(
+                json.dumps({"schema_version": 1, "sessions": {gravity_meta_cid: {"cwd": "/tmp/gravity", "project": "gravity"}, meta_only_cid: {"cwd": "/tmp/other", "project": "other"}}}),
+                encoding="utf-8",
+            )
             ended_12h = datetime.fromtimestamp((now_ns / 1e9) - 11 * 3600, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             publish_signal("session-metrics", "archive-index", "gravity-metrics", {"archived_cids": {arch_multi_12h_cid: {"status": "archived", "ended_at": ended_12h}}}, sample_count=1, window_size=1, gravity_home=g_home2)
 
             st_prio = api.get_live_session_state(gravity_home=g_home2, brain_dir=brain2, metrics_home=m_home2, workflow_home=g_home2 / "workflow", plugin_roots=[plugins_root2])
-            self.assertEqual([s["conversation_id"] for s in st_prio["sessions"]], [gravity_meta_cid, bare_fresh_cid, multi_sub_18h_cid, multi_swarm_30h_cid])
+            self.assertEqual([s["conversation_id"] for s in st_prio["sessions"]], [gravity_meta_cid, multi_sub_18h_cid, multi_swarm_30h_cid])
             self.assertEqual(st_prio["selected_session"]["conversation_id"], gravity_meta_cid)
             self.assertTrue(all(s["category"] == "recent" and s["is_live"] for s in st_prio["sessions"]))
+
+    def test_gravity_only_live_filtering_prompt_classifier_cache_and_explicit_hit(self) -> None:
+        from dashboard.providers import live_sessions
+
+        for pos in (
+            "<USER_REQUEST>/gravity-workflow quick</USER_REQUEST>",
+            "/gravity-architect:gravity-architect spec",
+            "/gravity-bridge send",
+            "/gravity init",
+        ):
+            self.assertTrue(live_sessions.is_gravity_session_prompt(pos), f"Expected True for {pos!r}")
+        for neg in (
+            "", "/gravity", "/gravity status", "/gravity doctor", "/gravity dashboard",
+            "/gravity modules", "/gravity help", "/gravity overview", "/gravity-metrics",
+            "/gravity-metrics pending", "/caveman", "/swarm", "hello normal chat",
+        ):
+            self.assertFalse(live_sessions.is_gravity_session_prompt(neg), f"Expected False for {neg!r}")
+
+        live_provider.reset_live_cache()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _clean_env(), clear=True):
+            tmp_path = Path(tmp)
+            brain, g_home = tmp_path / "brain", tmp_path / "gravity"
+            m_home, wf_home = g_home / "metrics", g_home / "workflow"
+            m_home.mkdir(parents=True)
+            wf_home.mkdir(parents=True)
+
+            plain_cid = "aaaaaaaa-2222-3333-4444-555555555555"
+            plain_tpath = brain / plain_cid / ".system_generated" / "logs" / "transcript.jsonl"
+            _write_jsonl(
+                plain_tpath,
+                [
+                    {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T10:00:00Z", "content": "just a normal chat"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T10:00:05Z", "input_tokens": 50, "output_tokens": 10},
+                ],
+            )
+
+            st_default = api.get_live_session_state(gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[])
+            self.assertFalse(st_default["available"])
+            self.assertEqual(st_default["sessions"], [])
+            self.assertEqual(live_provider.get_live_cache_stats()["bytes_read"], 0)
+            self.assertIn(str(plain_tpath), live_provider._GRAVITY_SESSION_CACHE)
+            self.assertFalse(live_provider._GRAVITY_SESSION_CACHE[str(plain_tpath)][3])
+
+            st_explicit = api.get_live_session_state(session_id=plain_cid, gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[])
+            self.assertTrue(st_explicit["available"])
+            self.assertEqual(st_explicit["selected_session"]["conversation_id"], plain_cid)
+
+            with plain_tpath.open("a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 20}) + "\n")
+            bytes_before_cache_only = live_provider.get_live_cache_stats()["bytes_read"]
+            self.assertFalse(live_provider._has_gravity_cmd_cached(plain_tpath))
+            self.assertEqual(live_provider.get_live_cache_stats()["bytes_read"], bytes_before_cache_only)
+
+            with plain_tpath.open("a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps({"step_index": 3, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T10:01:00Z", "content": "/gravity-workflow resume"}) + "\n")
+            st_promoted = api.get_live_session_state(gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[])
+            self.assertTrue(st_promoted["available"])
+            self.assertEqual([s["conversation_id"] for s in st_promoted["sessions"]], [plain_cid])
+            self.assertTrue(live_provider._GRAVITY_SESSION_CACHE[str(plain_tpath)][3])
+
+            with plain_tpath.open("a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps({"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 15}) + "\n")
+            bytes_before_sc = live_provider.get_live_cache_stats()["bytes_read"]
+            with mock.patch.object(Path, "open", side_effect=AssertionError("short-circuit must not reopen file")):
+                self.assertTrue(live_provider._has_gravity_cmd_cached(plain_tpath))
+            self.assertEqual(live_provider.get_live_cache_stats()["bytes_read"], bytes_before_sc)
+
+            live_provider.reset_live_cache()
+            self.assertEqual(live_provider._GRAVITY_SESSION_CACHE, {})
 
 
 
