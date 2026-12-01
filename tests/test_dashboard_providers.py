@@ -665,6 +665,7 @@ class TestIsolationT1F1004(unittest.TestCase):
                     brain_dir=bd,
                 )
                 lv = api.get_live_session_state(
+                    ws="/tmp/ws",
                     gravity_home=None,
                     home_dir=fake_user,
                     brain_dir=bd,
@@ -942,6 +943,39 @@ class TestAuditColonCodeAndLiveSpiCache(unittest.TestCase):
                 s3 = api.get_live_session_state(since_signature=s1["signature"], gravity_home=g_home, brain_dir=brain, plugin_roots=[])
                 self.assertTrue(s3["unchanged"])
                 self.assertEqual(calls[2:], [("metrics", "live-meta", "lm-1"), ("workflow", "workflow", "wf-1")])
+
+    def test_live_selected_none_without_ws_skips_workflow_spi(self) -> None:
+        from dashboard.providers import live_provider
+
+        live_provider.reset_live_cache()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _clean_env(), clear=True):
+            tmp_path = Path(tmp)
+            g_home = tmp_path / "gravity-home"
+            brain = tmp_path / "brain"
+            brain.mkdir()
+            calls: list[tuple[str, str, dict[str, object]]] = []
+
+            def _fake_invoke(mod_id: str, *, view: str = "", params: dict[str, object] | None = None, **_: object) -> dict[str, object]:
+                calls.append((mod_id, view, dict(params or {})))
+                if view == "live-meta":
+                    return {"ok": True, "active_captures": {}, "session_meta": {}, "recorded_by_cid": {}, "recent_archived": [], "signature": "lm-empty"}
+                if view == "workflow":
+                    return {"available": True, "changed": True, "unchanged": False, "signature": "wf-leak", "stage": "build", "progress": "1/2"}
+                return {"spi_fallback": True}
+
+            with mock.patch("dashboard.providers.live_provider.invoke_dashboard_provider", side_effect=_fake_invoke):
+                st_no_ws = api.get_live_session_state(gravity_home=g_home, brain_dir=brain, plugin_roots=[])
+                self.assertFalse(st_no_ws["available"])
+                self.assertIsNone(st_no_ws["selected_session"])
+                self.assertFalse(st_no_ws["workflow"]["available"])
+                self.assertEqual(st_no_ws["workflow"]["stage"], "idle")
+                self.assertEqual(calls, [("metrics", "live-meta", {})])
+
+                calls.clear()
+                live_provider.reset_live_cache()
+                st_with_ws = api.get_live_session_state(ws="/tmp/my-ws", gravity_home=g_home, brain_dir=brain, plugin_roots=[])
+                self.assertEqual(st_with_ws["workflow"]["stage"], "build")
+                self.assertEqual(calls, [("metrics", "live-meta", {}), ("workflow", "workflow", {"ws": "/tmp/my-ws"})])
 
     def test_project_session_detail_active_duration_priority_and_summary_only_fallback(self) -> None:
         from dashboard.providers import live_progress

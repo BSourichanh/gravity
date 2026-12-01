@@ -586,7 +586,7 @@ def get_live_session_state(
     current_live_cid = roots[0]["cid"] if (roots and not roots[0].get("archived") and not roots[0].get("archive_only")) else ""
     eff_win_s = LIVE_GRAVITY_RECENT_WINDOW_S if (selected and selected.get("has_multi_agent")) else LIVE_RECENT_WINDOW_S
     is_stale = selected is not None and (sel_cid_str not in active_captures) and (int(selected.get("mtime_ns") or 0) <= 0 or (now_s - (int(selected["mtime_ns"]) / 1e9)) > eff_win_s)
-    allow_wf_state = (not bool(q_cid)) if selected is None else ((not selected.get("archived")) and (not selected.get("archive_only")) and (not is_stale) and (not q_cid or sel_cid_str == current_live_cid))
+    allow_wf_state = bool(ws.strip()) if selected is None else ((not selected.get("archived")) and (not selected.get("archive_only")) and (not is_stale) and (not q_cid or sel_cid_str == current_live_cid))
 
     wf_state: dict[str, Any] = {"available": False, "stage": "idle", "progress": "0/0", "wave_name": "", "tasks": [], "events": [], "signature": ""}
     if allow_wf_state:

@@ -1393,6 +1393,158 @@ elif a.view == "session-detail":
             live_provider.reset_live_cache()
             self.assertEqual(live_provider._GRAVITY_SESSION_CACHE, {})
 
+    def test_hardening_consultative_subagent_archive_and_reopen_guards(self) -> None:
+        from dashboard.providers import live_sessions
+
+        # AC-1: consultative /gravity-architect & /gravity-workflow excluded; workflows/bridge/init preserved
+        for pos in (
+            "/gravity-workflow quick",
+            "/gravity-workflow standard",
+            "/gravity-workflow deep",
+            "/gravity-workflow evo",
+            "/gravity-workflow quick --no-verify",
+            "/gravity-workflow:gravity-workflow evo",
+            "/gravity-workflow quick build feature",
+            "/gravity-bridge",
+            "/gravity-bridge send",
+            "/gravity-bridge:gravity-bridge status",
+            "/gravity init",
+            "/gravity-architect spec",
+        ):
+            self.assertTrue(live_sessions.is_gravity_session_prompt(pos), f"Expected True for {pos!r}")
+        for neg in (
+            "/gravity-architect",
+            "/gravity-architect:gravity-architect",
+            "/gravity-architect init",
+            "/gravity-architect add repo",
+            "/gravity-architect sync",
+            "/gravity-architect status",
+            "/gravity-architect archive",
+            "/gravity-architect audit",
+            "/gravity-architect help",
+            "/gravity-workflow",
+            "/gravity-workflow:gravity-workflow",
+            "/gravity-workflow status",
+            "/gravity-workflow evals",
+            "/gravity-workflow init",
+            "/gravity-workflow help",
+            "/gravity-workflow quick status",
+            "/gravity-workflow evo evals",
+            "/gravity-workflow standard --no-verify init",
+            "/gravity-workflow deep unsafe slow fast help",
+            "/gravity-workflow --no-verify status",
+            "/gravity-workflow --no-verify",
+        ):
+            self.assertFalse(live_sessions.is_gravity_session_prompt(neg), f"Expected False for {neg!r}")
+
+        # AC-2: is_archived_record_gravity
+        self.assertTrue(live_sessions.is_archived_record_gravity({}))
+        self.assertTrue(live_sessions.is_archived_record_gravity({"conversation_id": "c0", "status": "archived"}))
+        self.assertTrue(live_sessions.is_archived_record_gravity({"user_inputs": 1, "features_used": ["gravity"], "window_mode": "full_conversation"}))
+        self.assertTrue(live_sessions.is_archived_record_gravity({"user_inputs": 1, "features_used": [], "window_mode": "gravity_session"}))
+        self.assertFalse(live_sessions.is_archived_record_gravity({"user_inputs": 0, "features_used": ["gravity"], "window_mode": "gravity_session"}))
+        self.assertFalse(live_sessions.is_archived_record_gravity({"user_inputs": 2, "features_used": [], "window_mode": "full_conversation"}))
+        self.assertFalse(live_sessions.is_archived_record_gravity({"user_inputs": 2, "features_used": ["caveman"], "window_mode": "full_conversation"}))
+
+        live_provider.reset_live_cache()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _clean_env(), clear=True):
+            tmp_path = Path(tmp)
+            brain, g_home = tmp_path / "brain", tmp_path / "gravity"
+            m_home, wf_home, plugins_root = g_home / "metrics", g_home / "workflow", tmp_path / "plugins"
+            m_home.mkdir(parents=True)
+            wf_home.mkdir(parents=True)
+
+            nongrav_parent = "10101010-0000-0000-0000-000000000001"
+            sub_of_nongrav = "10101010-0000-0000-0000-000000000002"
+            old_parent = "20202020-0000-0000-0000-000000000003"
+            swarm_of_old = "20202020-0000-0000-0000-000000000004"
+            nongrav_arch_cid = "30303030-0000-0000-0000-000000000005"
+            reopen_arch_cid = "40404040-0000-0000-0000-000000000006"
+
+            _write_jsonl(
+                brain / nongrav_parent / ".system_generated" / "logs" / "transcript.jsonl",
+                [{"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T08:00:00Z", "content": "/gravity-architect status"}],
+            )
+            (brain / nongrav_parent / ".system_generated" / "subagents").mkdir(parents=True)
+            (brain / nongrav_parent / ".system_generated" / "subagents" / f"{sub_of_nongrav}.json").write_text(
+                json.dumps({"conversationId": sub_of_nongrav, "state": "SUBAGENT_STATE_COMPLETED"}), encoding="utf-8"
+            )
+            _write_jsonl(
+                brain / sub_of_nongrav / ".system_generated" / "logs" / "transcript.jsonl",
+                [{"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T08:01:00Z"}],
+            )
+            _write_jsonl(
+                brain / old_parent / ".system_generated" / "logs" / "transcript.jsonl",
+                [{"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-25T08:00:00Z", "content": "/gravity-workflow build"}],
+            )
+            (brain / old_parent / ".system_generated" / "swarm").mkdir(parents=True)
+            (brain / old_parent / ".system_generated" / "swarm" / "members.json").write_text(
+                json.dumps({"members": {"coordinator": {"conversation_id": old_parent}, "w1": {"conversation_id": swarm_of_old}}}), encoding="utf-8"
+            )
+            _write_jsonl(
+                brain / swarm_of_old / ".system_generated" / "logs" / "transcript.jsonl",
+                [{"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-25T08:05:00Z"}],
+            )
+            _write_jsonl(
+                brain / nongrav_arch_cid / ".system_generated" / "logs" / "transcript.jsonl",
+                [{"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T07:00:00Z", "content": "just chatting"}],
+            )
+            reopen_tpath = brain / reopen_arch_cid / ".system_generated" / "logs" / "transcript.jsonl"
+            _write_jsonl(
+                reopen_tpath,
+                [
+                    {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T06:00:00Z", "content": "/gravity-workflow build"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T06:01:00Z"},
+                    {"step_index": 2, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T09:00:00Z", "content": "regular follow-up question"},
+                ],
+            )
+
+            now_s = float(reopen_tpath.stat().st_mtime_ns) / 1e9
+            arch_ep = now_s - 600.0
+            arch_iso = datetime.fromtimestamp(arch_ep, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            old_ns = int((now_s - 72 * 3600) * 1e9)
+            for p in (brain / old_parent / ".system_generated" / "logs" / "transcript.jsonl", brain / old_parent / ".system_generated" / "swarm" / "members.json", brain / old_parent):
+                os.utime(p, ns=(old_ns, old_ns))
+
+            self.assertFalse(live_sessions.transcript_has_gravity_cmd_after(reopen_tpath, after_epoch=arch_ep, after_step=1))
+            self.assertFalse(live_sessions.transcript_has_gravity_cmd_after(reopen_tpath, after_epoch=datetime(2026, 12, 1, 7, 0, tzinfo=timezone.utc).timestamp(), after_step=None))
+
+            (m_home / "active_captures.json").write_text(json.dumps({"schema_version": 1, "captures": {}}), encoding="utf-8")
+            (m_home / "session_meta.json").write_text(json.dumps({"schema_version": 1, "sessions": {}}), encoding="utf-8")
+            _write_spi_plugin(plugins_root, mod_id="metrics", plugin_name="gravity-metrics", script_body=_LIVE_META_SPI_SCRIPT, views=["metrics", "live-meta"], actions=[])
+
+            archived_map = {
+                sub_of_nongrav: ("archived", arch_ep),
+                swarm_of_old: ("archived", arch_ep),
+                nongrav_arch_cid: ("archived", arch_ep),
+                reopen_arch_cid: ("archived", arch_ep),
+            }
+            recent_archived = [
+                {"conversation_id": sub_of_nongrav, "status": "archived", "ended_at": arch_iso, "user_inputs": 0},
+                {"conversation_id": swarm_of_old, "status": "archived", "ended_at": arch_iso},
+                {"conversation_id": nongrav_arch_cid, "status": "archived", "ended_at": arch_iso, "window_mode": "full_conversation", "features_used": ["normal"], "user_inputs": 1},
+                {"conversation_id": reopen_arch_cid, "status": "archived", "ended_at": arch_iso, "window_mode": "gravity_session", "features_used": ["gravity"], "user_inputs": 1, "root_last_step_index": 1},
+            ]
+            recorded_by_cid = {e["conversation_id"]: e for e in recent_archived}
+            roots, sel = live_sessions.discover_brain_sessions(
+                brain, {}, {}, archived_map,
+                recent_archived=recent_archived, recorded_by_cid=recorded_by_cid, now_s=now_s,
+            )
+            self.assertEqual([(r["cid"], r["category"], r["archived"]) for r in roots], [(reopen_arch_cid, "archived", True)])
+            self.assertEqual(sel["cid"], reopen_arch_cid)
+
+            # Appending a Gravity USER_INPUT after archive promotes reopened session to recent
+            with reopen_tpath.open("a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps({"step_index": 3, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T09:05:00Z", "content": "/gravity-workflow resume"}) + "\n")
+            new_now_s = float(reopen_tpath.stat().st_mtime_ns) / 1e9
+            self.assertTrue(live_sessions.transcript_has_gravity_cmd_after(reopen_tpath, after_epoch=arch_ep, after_step=1))
+            roots2, _ = live_sessions.discover_brain_sessions(
+                brain, {}, {}, archived_map,
+                recent_archived=recent_archived, recorded_by_cid=recorded_by_cid, now_s=new_now_s,
+            )
+            self.assertEqual([(r["cid"], r["category"], r["archived"]) for r in roots2], [(reopen_arch_cid, "recent", False)])
+            self.assertEqual(len(live_provider._GRAVITY_SESSION_CACHE), 0)
+
 
 
 class TestLiveProgressAndGenericSpi(unittest.TestCase):

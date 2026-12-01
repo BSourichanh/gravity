@@ -18,28 +18,49 @@ _UUID_LIKE_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F-]{12,}$|^[A-Za-z0-9._-]{
 _SUB_TS_KEYS = ("createdAt", "startedAt", "created_at", "started_at")
 _MEM_TS_KEYS = ("created_at", "started_at", "joined_at")
 _GRAVITY_METRICS_CMD_RE = re.compile(r"^/gravity-metrics(?::gravity-metrics)?(?:\s|$)", re.IGNORECASE)
+_GRAVITY_BRIDGE_CMD_RE = re.compile(r"^/gravity-bridge(?::gravity-bridge)?(?:\s|$)", re.IGNORECASE)
 _GRAVITY_CORE_ONLY_RE = re.compile(r"^/gravity(?::gravity)?(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
+_GRAVITY_ARCH_ONLY_RE = re.compile(r"^/gravity-architect(?::gravity-architect)?(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
+_GRAVITY_WF_ONLY_RE = re.compile(r"^/gravity-workflow(?::gravity-workflow)?(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
 _GRAVITY_CONSULTATIVE_SUBCMDS = frozenset({"status", "doctor", "dashboard", "modules", "help", "overview"})
-_GRAVITY_CMD_RE = re.compile(
-    r"^/(?:gravity-workflow(?::gravity-workflow)?|gravity-architect(?::gravity-architect)?|gravity-bridge(?::gravity-bridge)?|gravity(?::gravity)?(?!\s*$)(?!\s+(?:status|doctor|dashboard|modules|help|overview)(?:\s|$)))(?:\s|$)",
-    re.IGNORECASE,
+_GRAVITY_ARCH_CONSULTATIVE_SUBCMDS = frozenset({"init", "add", "sync", "status", "archive", "audit", "help"})
+_GRAVITY_WF_CONSULTATIVE_SUBCMDS = frozenset({"status", "evals", "init", "help"})
+_GRAVITY_WF_MODE_PREFIXES = frozenset({"evo", "quick", "standard", "deep"})
+_GRAVITY_WF_PREFIXES = _GRAVITY_WF_MODE_PREFIXES | frozenset({"--no-verify", "unsafe", "slow", "fast"})
+_GRAVITY_PROMPT_SPECS = (
+    (_GRAVITY_CORE_ONLY_RE, _GRAVITY_CONSULTATIVE_SUBCMDS, False),
+    (_GRAVITY_ARCH_ONLY_RE, _GRAVITY_ARCH_CONSULTATIVE_SUBCMDS, False),
+    (_GRAVITY_WF_ONLY_RE, _GRAVITY_WF_CONSULTATIVE_SUBCMDS, True),
 )
 
 
 def is_gravity_session_prompt(raw: str) -> bool:
     """Return True when raw prompt invokes a non-consultative Gravity command."""
     txt = normalize_user_prompt(raw if isinstance(raw, str) else str(raw or ""))
-    if not _GRAVITY_CMD_RE.match(txt) or _GRAVITY_METRICS_CMD_RE.match(txt):
+    if not txt or _GRAVITY_METRICS_CMD_RE.match(txt):
         return False
-    if (m_core := _GRAVITY_CORE_ONLY_RE.match(txt)) is not None:
-        rest = (m_core.group(1) or "").strip()
-        if not rest or rest.split(None, 1)[0].strip().lower() in _GRAVITY_CONSULTATIVE_SUBCMDS:
-            return False
-    return True
+    if _GRAVITY_BRIDGE_CMD_RE.match(txt):
+        return True
+    for pattern, excluded, allow_prefixes in _GRAVITY_PROMPT_SPECS:
+        if (m := pattern.match(txt)) is not None:
+            tokens = [t.lower() for t in (m.group(1) or "").split()]
+            if not allow_prefixes:
+                return bool(tokens) and tokens[0] not in excluded
+            idx = 0
+            while idx < len(tokens) and tokens[idx] in _GRAVITY_WF_PREFIXES:
+                idx += 1
+            rem = tokens[idx:]
+            return any(t in _GRAVITY_WF_MODE_PREFIXES for t in tokens) if not rem else (rem[0] not in excluded)
+    return False
 
 
-def transcript_has_gravity_cmd(path: Path) -> bool:
-    """Return True when transcript JSONL contains at least one Gravity USER_INPUT command."""
+def transcript_has_gravity_cmd_after(
+    path: Path,
+    *,
+    after_epoch: Optional[float] = None,
+    after_step: Optional[int] = None,
+) -> bool:
+    """Return True when transcript JSONL has a Gravity USER_INPUT after `after_step` or `after_epoch`."""
     if is_symlink_or_junction(path) or not path.is_file():
         return False
     try:
@@ -48,18 +69,49 @@ def transcript_has_gravity_cmd(path: Path) -> bool:
         return False
     if b"gravity" not in raw.lower():
         return False
+    step_bound = after_step if (isinstance(after_step, int) and not isinstance(after_step, bool) and after_step >= 0) else None
+    epoch_bound = float(after_epoch) if (isinstance(after_epoch, (int, float)) and not isinstance(after_epoch, bool)) else None
     for ln in raw.splitlines():
-        if b"gravity" in ln.lower() and b"USER_INPUT" in ln:
-            line = ln.decode("utf-8", errors="replace").lstrip("\ufeff").strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(obj, dict) and obj.get("type") == "USER_INPUT" and is_gravity_session_prompt(obj.get("content")):
+        if b"gravity" not in ln.lower() or b"USER_INPUT" not in ln:
+            continue
+        line = ln.decode("utf-8", errors="replace").lstrip("\ufeff").strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not (isinstance(obj, dict) and obj.get("type") == "USER_INPUT" and is_gravity_session_prompt(obj.get("content"))):
+            continue
+        if step_bound is None and epoch_bound is None:
+            return True
+        step_idx = obj.get("step_index")
+        if step_bound is not None and isinstance(step_idx, int) and not isinstance(step_idx, bool):
+            if step_idx > step_bound:
                 return True
+            continue
+        if epoch_bound is not None and (dt := parse_iso_ts(obj.get("created_at"))) is not None and dt.timestamp() > epoch_bound:
+            return True
     return False
+
+
+def transcript_has_gravity_cmd(path: Path) -> bool:
+    """Return True when transcript JSONL contains at least one Gravity USER_INPUT command."""
+    return transcript_has_gravity_cmd_after(path)
+
+
+def is_archived_record_gravity(rec: Any) -> bool:
+    """Return True when an archived/recorded metadata entry represents a Gravity session (or lacks filter keys)."""
+    if not isinstance(rec, dict):
+        return False
+    user_inputs = rec.get("user_inputs")
+    if isinstance(user_inputs, (int, float)) and not isinstance(user_inputs, bool) and user_inputs <= 0:
+        return False
+    feats = rec.get("features_used")
+    window_mode = str(rec.get("window_mode") or "").strip().lower()
+    if isinstance(feats, (list, tuple)) and "gravity" not in {str(f).strip().lower() for f in feats} and window_mode != "gravity_session":
+        return False
+    return True
 
 
 def max_item_epoch(item: dict[str, Any], fallback_ts: str = "") -> Optional[float]:
@@ -68,11 +120,23 @@ def max_item_epoch(item: dict[str, Any], fallback_ts: str = "") -> Optional[floa
     return max(epochs) if epochs else (dt_fb.timestamp() if (dt_fb := parse_iso_ts(fallback_ts)) is not None else None)
 
 
-def is_candidate_archived(rcid: str, mtime_ns: int, active_captures: dict[str, Any], archived_map: dict[str, tuple[str, Optional[float]]]) -> bool:
+def is_candidate_archived(
+    rcid: str,
+    mtime_ns: int,
+    active_captures: dict[str, Any],
+    archived_map: dict[str, tuple[str, Optional[float]]],
+    *,
+    tpath: Optional[Path] = None,
+    after_step: Optional[int] = None,
+) -> bool:
     """Return True when a brain candidate is archived and not actively captured."""
     if rcid in active_captures or (hist := archived_map.get(rcid)) is None or hist[0] != "archived":
         return False
-    return True if hist[1] is None else ((mtime_ns / 1e9) <= (hist[1] + 60.0))
+    if hist[1] is None or (mtime_ns / 1e9) <= (hist[1] + 60.0):
+        return True
+    if tpath is not None:
+        return not transcript_has_gravity_cmd_after(tpath, after_epoch=hist[1], after_step=after_step)
+    return False
 
 
 def synthetic_archive_root(cid: str, entry: Optional[dict[str, Any]] = None, *, session_key: str = "") -> dict[str, Any]:
@@ -176,6 +240,16 @@ def count_hidden_window_children(
     return hidden
 
 
+def _resolve_after_step(cid: str, recent_arch_by_cid: dict[str, dict[str, Any]], recorded_by_cid: Optional[dict[str, Any]]) -> Optional[int]:
+    steps: list[int] = []
+    for rec in (recent_arch_by_cid.get(cid), recorded_by_cid.get(cid) if isinstance(recorded_by_cid, dict) else None):
+        if isinstance(rec, dict):
+            val = rec.get("root_last_step_index")
+            if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                steps.append(val)
+    return max(steps) if steps else None
+
+
 def discover_brain_sessions(
     brain_root: Path, active_captures: dict[str, Any], session_meta: dict[str, Any], archived_map: dict[str, tuple[str, Optional[float]]], *,
     recent_archived: Sequence[dict[str, Any]] = (), recorded_by_cid: Optional[dict[str, Any]] = None, explicit_cid: str = "",
@@ -188,7 +262,9 @@ def discover_brain_sessions(
     """Discover Brain root sessions, prioritizing Gravity signals (<6h), multi-agents (<=48h), and collision archives."""
     q_cid, cur_now = explicit_cid.strip().lower(), (float(now_s) if now_s is not None else datetime.now(timezone.utc).timestamp())
     rjson = read_json_fn or _default_read_json
-    recent_arch_entries = [e for e in recent_archived if isinstance(e, dict) and str(e.get("conversation_id") or "").strip()]
+    raw_recent_arch_entries = [e for e in recent_archived if isinstance(e, dict) and str(e.get("conversation_id") or "").strip()]
+    raw_recent_arch_cids = {str(e["conversation_id"]).strip() for e in raw_recent_arch_entries}
+    recent_arch_entries = [e for e in raw_recent_arch_entries if is_archived_record_gravity(e)]
     recent_arch_cids = {str(e["conversation_id"]).strip() for e in recent_arch_entries}
     recent_arch_by_cid: dict[str, dict[str, Any]] = {}
     for e in recent_arch_entries:
@@ -208,6 +284,11 @@ def discover_brain_sessions(
             cid, sg = entry.name, entry / ".system_generated"
             if is_symlink_or_junction(sg) or not sg.is_dir():
                 continue
+            members_map, sub_map = _read_members_and_subagents(sg, rjson)
+            strong_ids = {scid for scid in sub_map if scid != cid} | {mcid for m in members_map.values() if (mcid := str(m.get("conversation_id") or "").strip()) not in ("", cid)}
+            if strong_ids:
+                node_edges = edges.setdefault(cid, set())
+                child_cids.update(strong_ids); strong_child_cids.update(strong_ids); node_edges.update(strong_ids)
             tpath, members_file = sg / "logs" / "transcript.jsonl", sg / "swarm" / "members.json"
             mtime_ns = max((p.stat().st_mtime_ns for p in (tpath, members_file, sg / "swarm" / "board.jsonl", entry) if p.exists()), default=0)
             age_s = (cur_now - (mtime_ns / 1e9)) if mtime_ns > 0 else float("inf")
@@ -215,34 +296,47 @@ def discover_brain_sessions(
             explicit_hit = bool(q_cid and cid.lower().startswith(q_cid))
             if not (within_48h or cid in active_captures or cid in recent_arch_cids or explicit_hit):
                 continue
-            members_map, sub_map = _read_members_and_subagents(sg, rjson)
             has_multi_agent = bool(sub_map) or bool(members_map)
             if not (within_6h or has_multi_agent or cid in active_captures or cid in recent_arch_cids or explicit_hit):
                 continue
             has_transcript = tpath.is_file() and not is_symlink_or_junction(tpath)
-            is_known_gravity = (cid in active_captures) or (cid in recent_arch_cids) or (cid in archived_map) or (isinstance(recorded_by_cid, dict) and cid in recorded_by_cid)
+            rec_entry = recorded_by_cid.get(cid) if isinstance(recorded_by_cid, dict) else None
+            has_rec_entry = isinstance(rec_entry, dict)
+            rec_is_gravity = has_rec_entry and is_archived_record_gravity(rec_entry)
+            arch_is_gravity = cid in recent_arch_cids
+            explicitly_non_gravity = (has_rec_entry or cid in raw_recent_arch_cids) and not (rec_is_gravity or arch_is_gravity)
+            is_known_gravity = (cid in active_captures) or arch_is_gravity or rec_is_gravity or ((cid in archived_map) and not explicitly_non_gravity)
             is_gravity = is_known_gravity or (has_transcript and bool((has_gravity_cmd_fn or transcript_has_gravity_cmd)(tpath)))
             if not (is_gravity or explicit_hit):
                 continue
-            strong_ids = {scid for scid in sub_map if scid != cid} | {mcid for m in members_map.values() if (mcid := str(m.get("conversation_id") or "").strip()) not in ("", cid)}
-            node_edges = edges.setdefault(cid, set())
-            child_cids.update(strong_ids); strong_child_cids.update(strong_ids); node_edges.update(strong_ids)
             wf_ids = _collect_wf_children(sg, cid, collect_wf_file_fn).keys()
-            child_cids.update(wf_ids); node_edges.update(wf_ids)
+            if wf_ids:
+                node_edges = edges.setdefault(cid, set())
+                child_cids.update(wf_ids); node_edges.update(wf_ids)
             if has_transcript and collect_transcript_wf_fn is not None:
                 tr_ids = collect_transcript_wf_fn(tpath, cid)
-                child_cids.update(tr_ids); node_edges.update(tr_ids)
+                if tr_ids:
+                    node_edges = edges.setdefault(cid, set())
+                    child_cids.update(tr_ids); node_edges.update(tr_ids)
             if has_transcript or cid in active_captures:
                 candidates.append({"cid": cid, "session_key": cid, "dir": entry, "sg": sg, "mtime_ns": mtime_ns, "has_multi_agent": has_multi_agent})
 
     if any(c in edges for cs in edges.values() for c in cs):
         child_cids -= find_cycle_root_overrides(edges, strong_child_cids, first_ts_fn or (lambda _c: ""))
     roots = sorted([
-        {**it, "archived": is_candidate_archived(it["cid"], int(it["mtime_ns"]), active_captures, archived_map)} for it in candidates
+        {
+            **it,
+            "archived": is_candidate_archived(
+                it["cid"], int(it["mtime_ns"]), active_captures, archived_map,
+                tpath=it["sg"] / "logs" / "transcript.jsonl",
+                after_step=_resolve_after_step(it["cid"], recent_arch_by_cid, recorded_by_cid),
+            ),
+        }
+        for it in candidates
         if it["cid"] not in child_cids and not (it["cid"] not in active_captures and is_worktree_path((session_meta.get(it["cid"]) or {}).get("cwd")) and not (it["sg"] / "swarm").is_dir() and not (it["sg"] / "subagents").is_dir())
     ], key=lambda r: (-int(r["mtime_ns"]), r["cid"]))
 
-    candidates_by_cid = {c["cid"]: c for c in candidates}
+    candidates_by_cid = {r["cid"]: r for r in roots}
     active_roots = [{**r, "category": "active", "archive_only": False, "session_key": r["cid"]} for r in roots if not r["archived"] and r["cid"] in active_captures]
     recent_roots = sorted(
         [{**r, "category": "recent", "archive_only": False, "session_key": r["cid"]} for r in roots if not r["archived"] and r["cid"] not in active_captures and r["mtime_ns"] > 0 and ((cur_now - (r["mtime_ns"] / 1e9)) <= LIVE_RECENT_WINDOW_S or (r.get("has_multi_agent") and (cur_now - (r["mtime_ns"] / 1e9)) <= LIVE_GRAVITY_RECENT_WINDOW_S))],
@@ -253,6 +347,8 @@ def discover_brain_sessions(
     seen_arch, seen_keys = {r["cid"] for r in archived_roots}, {str(r["session_key"]) for r in archived_roots}
     for entry in recent_arch_entries:
         rcid, slug = str(entry["conversation_id"]).strip(), str(entry.get("detail_slug") or "").strip()
+        if rcid in child_cids:
+            continue
         if rcid in seen_live:
             if slug and slug != rcid and slug not in seen_keys:
                 archived_roots.append(synthetic_archive_root(rcid, entry, session_key=slug)); seen_keys.add(slug)
@@ -261,7 +357,7 @@ def discover_brain_sessions(
             continue
         if (cand := candidates_by_cid.get(rcid)) is None:
             archived_roots.append(synthetic_archive_root(rcid, entry)); seen_arch.add(rcid); seen_keys.add(rcid)
-        elif is_candidate_archived(rcid, int(cand["mtime_ns"]), active_captures, archived_map):
+        elif cand["archived"]:
             archived_roots.append({**cand, "archived": True, "archive_only": False, "category": "archived", "session_key": rcid}); seen_arch.add(rcid); seen_keys.add(rcid)
     archived_roots.sort(key=lambda r: (-max(int(r.get("mtime_ns") or 0), int((max_item_epoch(r.get("rec_meta") or recent_arch_by_cid.get(r["cid"]) or {}) or 0) * 1e9)), str(r.get("session_key") or r["cid"])))
     combined = (active_roots + recent_roots + archived_roots)[:MAX_ROOT_SESSIONS]
@@ -277,7 +373,11 @@ def discover_brain_sessions(
     if match is not None:
         return combined, match
     if (dm := next((c for c in candidates if c["cid"].lower() == q_cid), None) or next((c for c in sorted(candidates, key=lambda it: (-int(it["mtime_ns"]), it["cid"])) if c["cid"].lower().startswith(q_cid)), None)) is not None:
-        is_arch = is_candidate_archived(dm["cid"], int(dm["mtime_ns"]), active_captures, archived_map)
+        is_arch = is_candidate_archived(
+            dm["cid"], int(dm["mtime_ns"]), active_captures, archived_map,
+            tpath=dm["sg"] / "logs" / "transcript.jsonl",
+            after_step=_resolve_after_step(dm["cid"], recent_arch_by_cid, recorded_by_cid),
+        )
         enriched = {**dm, "archived": is_arch, "archive_only": False, "category": "archived" if is_arch else ("active" if dm["cid"] in active_captures else "recent")}
         return append_explicit_root(combined, enriched), enriched
     if (arch_hit := next((e for e in recent_arch_entries if str(e.get("detail_slug") or "").strip().lower() == q_cid), None)) is not None:
@@ -300,6 +400,6 @@ def discover_brain_sessions(
 __all__ = [
     "LIVE_GRAVITY_RECENT_WINDOW_S", "LIVE_RECENT_WINDOW_S", "MAX_ROOT_SESSIONS",
     "append_explicit_root", "count_hidden_window_children", "discover_brain_sessions",
-    "is_candidate_archived", "is_gravity_session_prompt", "max_item_epoch",
-    "synthetic_archive_root", "transcript_has_gravity_cmd",
+    "is_archived_record_gravity", "is_candidate_archived", "is_gravity_session_prompt", "max_item_epoch",
+    "synthetic_archive_root", "transcript_has_gravity_cmd", "transcript_has_gravity_cmd_after",
 ]

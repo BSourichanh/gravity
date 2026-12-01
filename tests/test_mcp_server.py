@@ -1030,7 +1030,7 @@ class TestMcpServer(unittest.TestCase):
                 calls.clear()
                 iso_ctx = {"gravity_home": g_home, "plugin_roots": [iso_plugins], "home_dir": fake_user, "brain_dir": bd}
                 live_iso = mcp_server.handle_jsonrpc_message(
-                    {"jsonrpc": "2.0", "id": 203, "method": "tools/call", "params": {"name": "gravity_get_live_session", "arguments": {}}},
+                    {"jsonrpc": "2.0", "id": 203, "method": "tools/call", "params": {"name": "gravity_get_live_session", "arguments": {"ws": "/tmp/ws"}}},
                     ctx=iso_ctx,
                 )
                 assert live_iso is not None
