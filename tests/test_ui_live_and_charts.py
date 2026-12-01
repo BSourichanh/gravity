@@ -296,6 +296,40 @@ const updArchBtn = findAll(archOnlyBox, (n) => n.attrs && n.attrs["data-action"]
 assert(updArchBtn.length === 1 && updArchBtn[0].attrs["data-metrics-action"] === "update" && collectText(updArchBtn[0]).includes("Mettre à jour"), "archived live session offers Mettre à jour");
 assert(!archOnlyTxt.includes("Non enregistrée") && !archOnlyTxt.includes("Enregistrer"), "archived live session hides Non enregistrée/Enregistrer");
 assert(findAll(archOnlyBox, (n) => n.tagName === "OPTION" && n.selected).length === 1, "single selected option with explicit selectedSessionId");
+
+// Collision session_key selection + hidden_subagents_count & full_conversation banners
+const colBox = makeNode("div");
+const colPayload = {
+  available: true,
+  sessions: [
+    { conversation_id: "cid-shared", session_key: "cid-shared", label: "Live Run", project: "gravity", category: "active", captured: true, archived: false },
+    { conversation_id: "cid-shared", session_key: "2026-12-01_run-arch", label: "Archived Run", project: "gravity", category: "archived", archived: true, archive_only: true, detail_slug: "2026-12-01_run-arch" }
+  ],
+  selected_session: {
+    conversation_id: "cid-shared", session_key: "2026-12-01_run-arch", label: "Archived Run", project: "gravity", workspace_kind: "code",
+    archived: true, archive_only: true, recorded: true, detail_slug: "2026-12-01_run-arch",
+    start_step: 4, hidden_subagents_count: 1, full_conversation: false
+  },
+  summary: { total_agents: 1 }, agents: [], recent_events: []
+};
+renderLiveView(colBox, colPayload, { selectedSessionId: "2026-12-01_run-arch" });
+const colOpts = findAll(colBox, (n) => n.tagName === "OPTION");
+assert(colOpts.length === 2 && !colOpts[0].selected && colOpts[1].selected && colOpts[1].value === "2026-12-01_run-arch", "session_key selects archived collision option distinctly");
+assert(collectText(colBox).includes("+1 sous-agent hors fenêtre") && collectText(colBox).includes("Tout afficher"), "singular hidden_subagents_count banner");
+assert(findAll(colBox, (n) => n.attrs && n.attrs["data-action"] === "toggle-live-full").length === 1, "toggle-live-full button rendered");
+
+colPayload.selected_session.hidden_subagents_count = 3;
+renderLiveView(colBox, colPayload, { selectedSessionId: "2026-12-01_run-arch" });
+assert(collectText(colBox).includes("+3 sous-agents hors fenêtre"), "plural hidden_subagents_count banner");
+
+colPayload.selected_session.hidden_subagents_count = 0;
+colPayload.selected_session.full_conversation = true;
+renderLiveView(colBox, colPayload, { selectedSessionId: "2026-12-01_run-arch" });
+assert(collectText(colBox).includes("Vue complète") && collectText(colBox).includes("Fenêtre courante"), "full_conversation banner with start_step > 0");
+
+colPayload.selected_session.start_step = 0;
+renderLiveView(colBox, colPayload, { selectedSessionId: "2026-12-01_run-arch" });
+assert(findAll(colBox, (n) => n.attrs && n.attrs["data-action"] === "toggle-live-full").length === 0, "no toggle-live-full banner when start_step === 0 and no hidden subagents");
 const inspNode = findAll(fullBox, (n) => n.id === "g-live-inspector")[0];
 const inspTxt = collectText(inspNode);
 assert(inspTxt.includes("Builder") && inspTxt.includes("↳ Coordinator · N1") && inspTxt.includes("styles.py") && inspTxt.includes("13:00:00") && !inspTxt.includes("@w1 GO"), "inspector filters events by selected agent and shows HH:MM:SS");
@@ -686,12 +720,15 @@ class TestUiLiveAndCharts(unittest.TestCase):
             "data-freshness", "livePhaseFilter", "metricsAxis", "auditCompareA", "auditCompareB",
             "metricsLimit", "open-live-session", "live-reset-session", "metrics-load-more", "isLiveArchived",
             "CSS.escape", "ev.source", "ui/resource-teardown", "cleanupResources", "retry-toast",
-            "filter-live-events", "aria-labelledby", "APP_VERSION",
+            "filter-live-events", "aria-labelledby", "APP_VERSION", "fullConversation", "toggle-live-full", "full_conversation",
         ):
             self.assertIn(token, APP_JS)
         self.assertIn("data-freshness", LIVE_VIEWS_JS)
         self.assertNotIn("Actualiser", LIVE_VIEWS_JS)
         self.assertIn("0/0", LIVE_VIEWS_JS)
+        self.assertIn("hidden_subagents_count", LIVE_VIEWS_JS)
+        self.assertIn("toggle-live-full", LIVE_VIEWS_JS)
+        self.assertIn("session_key", LIVE_VIEWS_JS)
         self.assertIn("buildAgentHierarchy", CHARTS_JS)
         self.assertIn("renderAgentTree", CHARTS_JS)
         self.assertIn("renderTimelineBar", CHARTS_JS)
@@ -1199,6 +1236,173 @@ const window = {
             self.assertEqual(run.returncode, 0, msg=run.stderr or run.stdout)
             out = json.loads(run.stdout.strip())
             self.assertTrue(out.get("ok"))
+
+    def test_app_js_bootstrap_session_key_and_full_toggle(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node binary not available")
+
+        harness = r"""
+const calls = [], docListeners = {}, winListeners = {}, nodesById = {};
+function mkHtmlCol(arr) {
+  return new Proxy({
+    get length() { return arr.length; },
+    item(i) { return arr[i] || null; },
+    [Symbol.iterator]() { return arr[Symbol.iterator](); },
+  }, { get(t, p) { return (typeof p === "string" && /^\d+$/.test(p)) ? arr[Number(p)] : Reflect.get(t, p); } });
+}
+function mkNode(tag) {
+  const kids = [];
+  return {
+    tagName: String(tag).toUpperCase(), className: "", textContent: "", attrs: {}, dataset: {}, style: {},
+    children: mkHtmlCol(kids), value: "", selected: false, disabled: false,
+    classList: { contains: () => false },
+    get firstChild() { return kids[0] || null; },
+    appendChild(ch) { ch.parentNode = this; kids.push(ch); return ch; },
+    removeChild(ch) { const i = kids.indexOf(ch); if (i >= 0) { kids.splice(i, 1); ch.parentNode = null; } return ch; },
+    setAttribute(k, v) { this.attrs[k] = String(v); if (k === "id") { this.id = String(v); nodesById[this.id] = this; } if (k === "value") this.value = String(v); },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+    addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; },
+    contains(n) { return n === this || kids.some((k) => k.contains && k.contains(n)); }, focus() {},
+  };
+}
+function collectText(node) {
+  if (!node) return "";
+  const out = node.textContent ? [node.textContent] : [];
+  for (const ch of (node.children || [])) out.push(collectText(ch));
+  return out.join(" ");
+}
+function findAll(node, pred, acc) {
+  acc = acc || [];
+  if (!node) return acc;
+  if (pred(node)) acc.push(node);
+  for (const ch of (node.children || [])) findAll(ch, pred, acc);
+  return acc;
+}
+const rootNode = mkNode("div"); rootNode.setAttribute("id", "root");
+const document = {
+  documentElement: { dataset: {}, style: { setProperty() {} } }, visibilityState: "visible", activeElement: null,
+  head: mkNode("head"), createElement: mkNode, createElementNS: (_ns, t) => mkNode(t),
+  getElementById: (id) => nodesById[id] || null, querySelector: () => null, querySelectorAll: () => [],
+  addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+};
+const window = {
+  innerWidth: 1200, scrollX: 0, scrollY: 0,
+  parent: {
+    postMessage(msg) {
+      if (!msg || msg.id == null) return;
+      if (msg.method === "ui/initialize") {
+        setTimeout(() => (winListeners.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", id: msg.id, result: { hostCapabilities: { serverTools: true }, hostContext: {} } } })), 0);
+        return;
+      }
+      if (msg.method === "tools/call") {
+        const name = msg.params && msg.params.name, args = (msg.params && msg.params.arguments) || {};
+        calls.push({ name, args });
+        let result;
+        if (name === "gravity_get_overview") {
+          result = { isError: false, structuredContent: { available: true, changed: true, unchanged: false, doctor: { status: "ok" }, tabs: [{ id: "live", kind: "live", label: "Session" }, { id: "metrics", kind: "metrics", label: "Historique" }] } };
+        } else if (name === "gravity_get_live_session") {
+          const isArch = args.session_id === "2026-12-01_arch", full = Boolean(args.full_conversation);
+          result = {
+            isError: false,
+            structuredContent: {
+              available: true, changed: true, unchanged: false, signature: "sig-" + (args.session_id || "def") + "-" + (full ? "1" : "0"),
+              sessions: [
+                { conversation_id: "cid-shared", session_key: "cid-shared", label: "Live", project: "gravity", category: "active", captured: true, archived: false },
+                { conversation_id: "cid-shared", session_key: "2026-12-01_arch", label: "Arch", project: "gravity", category: "archived", archived: true, archive_only: true, detail_slug: "2026-12-01_arch" }
+              ],
+              selected_session: {
+                conversation_id: "cid-shared", session_key: isArch ? "2026-12-01_arch" : "cid-shared",
+                label: isArch ? "Arch" : "Live", project: "gravity", workspace_kind: "code",
+                archived: isArch, archive_only: isArch, start_step: 5,
+                hidden_subagents_count: (full || isArch) ? 0 : 2, full_conversation: full
+              },
+              summary: { total_agents: 1 }, agents: [], recent_events: []
+            }
+          };
+        } else {
+          result = { isError: false, structuredContent: { available: true, changed: true, unchanged: false } };
+        }
+        setTimeout(() => (winListeners.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", id: msg.id, result } })), 0);
+      }
+    }
+  },
+  addEventListener: (ev, fn) => { (winListeners[ev] = winListeners[ev] || []).push(fn); }, scrollTo() {},
+};
+"""
+        tail = r"""
+(async () => {
+  // Wait for 450ms fallbackTimer without tool-result -> loadOverview -> ensureActiveTabLoaded -> loadLiveSession
+  await new Promise((r) => setTimeout(r, 540));
+  const ovIdx = calls.findIndex((c) => c.name === "gravity_get_overview");
+  const liveIdx = calls.findIndex((c) => c.name === "gravity_get_live_session");
+  if (ovIdx < 0 || liveIdx <= ovIdx) {
+    throw new Error("Bootstrap fallbackTimer did not chain loadOverview -> loadLiveSession: " + JSON.stringify(calls));
+  }
+  if (calls[liveIdx].args.full_conversation !== false) {
+    throw new Error("Initial loadLiveSession should send full_conversation=false");
+  }
+  if (!collectText(rootNode).includes("+2 sous-agents hors fenêtre")) {
+    throw new Error("Initial live view did not render hidden_subagents_count banner");
+  }
+
+  // Toggle full conversation via CLICK_HANDLERS["toggle-live-full"]
+  calls.length = 0;
+  CLICK_HANDLERS["toggle-live-full"]();
+  await new Promise((r) => setTimeout(r, 25));
+  const fullCall = calls.find((c) => c.name === "gravity_get_live_session");
+  if (!state.liveUi.fullConversation || !fullCall || fullCall.args.full_conversation !== true) {
+    throw new Error("toggle-live-full did not set fullConversation=true and pass full_conversation=true");
+  }
+  if (!collectText(rootNode).includes("Vue complète") || !collectText(rootNode).includes("Fenêtre courante")) {
+    throw new Error("Full conversation banner not rendered after toggle-live-full");
+  }
+
+  // Changing g-live-session to archived collision session_key resets fullConversation=false and selects distinct option
+  calls.length = 0;
+  const selNode = nodesById["g-live-session"];
+  selNode.value = "2026-12-01_arch";
+  (docListeners.change || []).forEach((fn) => fn({ target: selNode }));
+  await new Promise((r) => setTimeout(r, 25));
+  const chgCall = calls.find((c) => c.name === "gravity_get_live_session");
+  if (state.liveUi.fullConversation !== false || state.liveUi.selectedSessionId !== "2026-12-01_arch") {
+    throw new Error("g-live-session change did not reset fullConversation or set selectedSessionId");
+  }
+  if (!chgCall || chgCall.args.session_id !== "2026-12-01_arch" || chgCall.args.full_conversation !== false) {
+    throw new Error("g-live-session change did not fetch collision session_key with full_conversation=false");
+  }
+  const opts = findAll(nodesById["g-live-session"], (n) => n.tagName === "OPTION");
+  if (opts.length !== 2 || opts[0].selected || !opts[1].selected || opts[1].value !== "2026-12-01_arch") {
+    throw new Error("g-live-session did not select collision option distinctly");
+  }
+
+  // live-reset-session and open-live-session both reset fullConversation=false
+  state.liveUi.fullConversation = true;
+  CLICK_HANDLERS["live-reset-session"]();
+  await new Promise((r) => setTimeout(r, 25));
+  if (state.liveUi.fullConversation !== false) throw new Error("live-reset-session did not reset fullConversation");
+
+  state.liveUi.fullConversation = true;
+  const openBtn = mkNode("button");
+  openBtn.setAttribute("data-cid", "cid-open");
+  CLICK_HANDLERS["open-live-session"](openBtn);
+  await new Promise((r) => setTimeout(r, 25));
+  if (state.liveUi.fullConversation !== false || state.liveUi.selectedSessionId !== "cid-open") {
+    throw new Error("open-live-session did not reset fullConversation");
+  }
+
+  // Teardown timers cleanly
+  (winListeners.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", id: 998, method: "ui/resource-teardown" } }));
+  console.log(JSON.stringify({ ok: true }));
+  process.exit(0);
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bootstrap_test.js"
+            p.write_text("\n".join([harness, VIEWS_JS, CHARTS_JS, LIVE_VIEWS_JS, METRICS_VIEWS_JS, APP_JS, tail]), encoding="utf-8")
+            run = subprocess.run([node_bin, str(p)], capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 0, msg=run.stderr or run.stdout)
+            self.assertTrue(json.loads(run.stdout.strip()).get("ok"))
 
 
 if __name__ == "__main__":

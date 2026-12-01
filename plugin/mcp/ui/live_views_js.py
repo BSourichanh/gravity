@@ -52,12 +52,13 @@ function _fmtOptDate(raw){
 if(!raw)return"";const t=Date.parse(String(raw));if(!isFinite(t))return fmtDate(raw);
 return Math.max(0,Math.round((Date.now()-t)/1e3))<86400?fmtRelativeTime(raw):fmtDate(raw);
 }
+const _sKey=(s)=>String((s&&(s.session_key||s.conversation_id))||"");
 function _liveWantCid(sessions,selCid,uiSelCid){
-if(selCid&&sessions.some((s)=>String(s.conversation_id||"")===selCid))return selCid;
-if(uiSelCid&&sessions.some((s)=>String(s.conversation_id||"")===uiSelCid))return uiSelCid;
-return sessions[0]?String(sessions[0].conversation_id||""):"";
+if(selCid&&sessions.some((s)=>_sKey(s)===selCid))return selCid;
+if(uiSelCid&&sessions.some((s)=>_sKey(s)===uiSelCid))return uiSelCid;
+return sessions[0]?_sKey(sessions[0]):"";
 }
-const _liveSessKey=(sessions,wantCid)=>sessions.map((s)=>[s.conversation_id,s.label,s.project,_liveCat(s),s.archived?1:0,s.archive_only?1:0,s.captured?1:0].join(":")).join("|")+"::"+wantCid;
+const _liveSessKey=(sessions,wantCid)=>sessions.map((s)=>[_sKey(s),s.label,s.project,_liveCat(s),s.archived?1:0,s.archive_only?1:0,s.captured?1:0].join(":")).join("|")+"::"+wantCid;
 function _fillLiveSelect(sel,sessions,wantCid,key){
 clearNode(sel);sel.setAttribute("data-sess-key",key);
 if(!sessions.length){sel.appendChild(el("option",null,"Aucune session active",{value:""}));sel.value="";return}
@@ -67,12 +68,12 @@ let picked=false;
 groups.forEach(([k,list])=>{
 if(!list.length)return;const og=el("optgroup",null,null,{label:gLbl[k]});
 list.forEach((s)=>{
-const cid=String(s.conversation_id||""),parts=[String(s.label||("session-"+cid.slice(0,8)))];
+const sk=_sKey(s),cid=String(s.conversation_id||""),parts=[String(s.label||("session-"+cid.slice(0,8)))];
 if(s.project)parts.push(String(s.project));
 const dt=_fmtOptDate(s.updated_at||s.ended_at||s.last_ts);if(dt)parts.push(dt);
 const suf=s.archive_only?" [archivée · purgée]":(s.archived?" [archivée]":(s.captured?" [suivie]":""));
-const opt=el("option",null,parts.join(" · ")+suf,{value:cid});
-if(!picked&&cid&&cid===wantCid){opt.selected=true;picked=true}
+const opt=el("option",null,parts.join(" · ")+suf,{value:sk});
+if(!picked&&sk&&sk===wantCid){opt.selected=true;picked=true}
 og.appendChild(opt);
 });sel.appendChild(og);
 });
@@ -83,7 +84,7 @@ function _makeResetBtn(h){const b=el("button","btn btn-sm btn-reset-session","Se
 function _syncLiveToolbar(tb,live,ui,h){
 const selObj=live&&live.selected_session,isArchSel=Boolean(selObj&&(selObj.archived||selObj.archive_only)),isIdle=!live||!live.available||!selObj||isArchSel;
 const dot=_findTreeId(tb,"g-live-dot");if(dot)dot.className=isIdle?"live-dot idle":(ui.paused?"live-dot paused":"live-dot");
-const sessions=(live&&Array.isArray(live.sessions))?live.sessions:[],selCid=(selObj&&selObj.conversation_id)||"",wantCid=_liveWantCid(sessions,String(selCid),String(ui.selectedSessionId||"")),sessKey=_liveSessKey(sessions,wantCid);
+const sessions=(live&&Array.isArray(live.sessions))?live.sessions:[],selCid=_sKey(selObj),wantCid=_liveWantCid(sessions,selCid,String(ui.selectedSessionId||"")),sessKey=_liveSessKey(sessions,wantCid);
 const sel=_findTreeId(tb,"g-live-session"),focused=(typeof document!=="undefined"&&document.activeElement===sel);
 if(sel&&!focused&&sel.getAttribute("data-sess-key")!==sessKey)_fillLiveSelect(sel,sessions,wantCid,sessKey);
 const left=_findTreeId(tb,"g-live-tb-left"),rBtn=_findTreeId(tb,"g-live-reset");
@@ -116,20 +117,12 @@ function _renderLiveWorkflowBlock(wf){
 if(!wf||!wf.available)return null;const stLow=String(wf.stage||"idle").trim().toLowerCase()||"idle";
 const isAct=wf.is_active!==undefined?Boolean(wf.is_active):(stLow!=="idle");
 const gOn=String(wf.guard_status||"ON").toUpperCase();
-if(!isAct){
-const p=el("section","panel wf-idle-bar"),head=el("div","panel-head"),bg=el("div","actions-row");
-head.appendChild(el("div","panel-title","Statut Workflow"));
-bg.appendChild(makeBadge("Étape : "+String(wf.stage||"idle"),""));
+const p=el("section",isAct?"panel":"panel wf-idle-bar"),head=el("div","panel-head"),bg=el("div","actions-row");
+head.appendChild(el("div","panel-title",isAct?"Progression du workflow":"Statut Workflow"));
+bg.appendChild(makeBadge("Étape : "+String(wf.stage||"idle"),isAct?"info":""));
 bg.appendChild(makeBadge(String(wf.preset_profile||"standard")+" · "+String(wf.mode||"evo"),""));
 bg.appendChild(makeBadge("Garde : "+gOn,gOn==="ON"?"ok":"warn"));
-head.appendChild(bg);p.appendChild(head);return p;
-}
-const p=el("section","panel"),head=el("div","panel-head"),bg=el("div","actions-row");
-head.appendChild(el("div","panel-title","Progression du workflow"));
-bg.appendChild(makeBadge("Étape : "+String(wf.stage||"idle"),"info"));
-bg.appendChild(makeBadge(String(wf.preset_profile||"standard")+" · "+String(wf.mode||"evo"),""));
-bg.appendChild(makeBadge("Garde : "+gOn,gOn==="ON"?"ok":"warn"));
-head.appendChild(bg);p.appendChild(head);
+head.appendChild(bg);p.appendChild(head);if(!isAct)return p;
 const pd=(wf.progress_detail&&typeof wf.progress_detail==="object")?wf.progress_detail:null;
 const prog=_parseWorkflowProgress(wf.progress,pd),bw=el("div","wf-bar"),bh=el("div","ctx-gauge-head");
 bh.appendChild(el("span",null,"Avancement : "+String(wf.progress||(pd&&pd.label)||"0/0")));bh.appendChild(el("span","mono",fmtPct(prog.pct)));bw.appendChild(bh);
@@ -230,7 +223,7 @@ const ep=el("section","panel");ep.appendChild(el("div","empty","Aucune session a
 ep.appendChild(el("div","kpi-sub","Les sessions archivées sont consultables dans l'onglet Historique."));body.appendChild(ep);return;
 }
 const sel=live.selected_session,sum=live.summary||{},agents=Array.isArray(live.agents)?live.agents:[];
-const isArchOnly=Boolean(sel.archive_only),isArch=Boolean(sel.archived||isArchOnly),isRec=Boolean(sel.recorded||sel.captured||isArch);
+const isArchOnly=Boolean(sel.archive_only),isArch=Boolean(sel.archived||isArchOnly),isRec=Boolean(sel.recorded||sel.captured||isArch),cid8=String(sel.conversation_id||"").slice(0,8);
 const hp=el("section","panel session-bar"),sHead=el("div","panel-head"),sTitle=el("div","actions-row");
 sTitle.appendChild(el("span","panel-title",String(sel.label||sel.swarm_title||sel.goal_title||"Session active")));
 sTitle.appendChild(renderWorkspaceKindBadge(sel.workspace_kind));
@@ -238,9 +231,9 @@ if(sel.project)sTitle.appendChild(el("button","btn btn-sm",String(sel.project),{
 if(isArch){
 sTitle.appendChild(makeBadge("Archive RO","info"));
 if(isArchOnly)sTitle.appendChild(makeBadge("Archive seule",""));
-if(sel.recorded)sTitle.appendChild(makeBadge("Enregistrée · #"+String(sel.conversation_id||"").slice(0,8),""));
+if(sel.recorded)sTitle.appendChild(makeBadge("Enregistrée · #"+cid8,""));
 }else{
-sTitle.appendChild(makeBadge(sel.captured?("Session unifiée · #"+String(sel.conversation_id||"").slice(0,8)):(sel.recorded?("Enregistrée · #"+String(sel.conversation_id||"").slice(0,8)):"Non enregistrée"),(sel.captured||sel.recorded)?"ok":"warn"));
+sTitle.appendChild(makeBadge(sel.captured?("Session unifiée · #"+cid8):(sel.recorded?("Enregistrée · #"+cid8):"Non enregistrée"),(sel.captured||sel.recorded)?"ok":"warn"));
 if(sel.captured)sTitle.appendChild(makeBadge("Auto-clôture active","info"));
 }
 sHead.appendChild(sTitle);
@@ -251,8 +244,12 @@ const actBtn=el("button","btn btn-sm btn-primary",ui.actionInFlight?"En cours...
 if(ui.actionInFlight)actBtn.disabled=true;
 if(typeof h.onCaptureAction==="function")actBtn.addEventListener("click",()=>h.onCaptureAction(actName,String(sel.conversation_id||"")));
 sHead.appendChild(actBtn);hp.appendChild(sHead);
-if(isArchOnly){const ab=el("div","archive-banner");ab.appendChild(el("span",null,"Archive seule — transcript purgé"+(sel.summary_only?" (synthèse métriques uniquement).":" (repli lecture seule depuis l'historique).")));hp.appendChild(ab)}
-else if(isArch){const ab=el("div","archive-banner");ab.appendChild(el("span",null,"Session archivée — polling en pause."));hp.appendChild(ab)}
+const _mkBan=(txt,bTxt,act)=>{const b=el("div","archive-banner");b.appendChild(el("span",null,txt));if(bTxt)b.appendChild(el("button","btn btn-sm",bTxt,{type:"button","data-action":act}));hp.appendChild(b)};
+if(isArchOnly)_mkBan("Archive seule — transcript purgé"+(sel.summary_only?" (synthèse métriques uniquement).":" (repli lecture seule depuis l'historique)."));
+else if(isArch)_mkBan("Session archivée — polling en pause.");
+const hidSub=Number(sel.hidden_subagents_count||0);
+if(hidSub>0)_mkBan("+"+hidSub+" sous-agent"+(hidSub>1?"s":"")+" hors fenêtre","Tout afficher","toggle-live-full");
+else if(sel.full_conversation&&Number(sel.start_step||0)>0)_mkBan("Vue complète","Fenêtre courante","toggle-live-full");
 const uT=Number(sum.useful_tokens||0),cT=Number(sum.cache_read_tokens||0),totT=uT+cT,agC=Math.max(0,Number(sum.total_agents||agents.length)||0);
 const maxCtx=Number(sum.max_context_tokens)||0,errCnt=Number(sum.error_count)||0,errAg=sum.error_agents!=null?Number(sum.error_agents):agents.filter((a)=>a&&a.status==="error").length;
 const kpiStrip=el("div","kpi-strip");
