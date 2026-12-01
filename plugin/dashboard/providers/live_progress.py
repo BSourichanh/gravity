@@ -676,7 +676,8 @@ def _project_detail_agent(raw_ag: dict[str, Any], idx: int, sel_cid: str, projec
     phase = normalize_phase_id(raw_ag.get("phase")) or cat_phase or classify_agent_phase({"id": ag_id, "role": role, "type_name": type_name, "source": source, "depth": depth}, default="conception" if is_root else "production")
     prompt_t = eff_in + cache_t
     cache_hit = float(raw_ag["cache_hit_rate_pct"]) if raw_ag.get("cache_hit_rate_pct") is not None else (round((cache_t / prompt_t) * 100.0, 2) if prompt_t > 0 else 0.0)
-    dur_raw = raw_ag.get("lifespan_s") if raw_ag.get("lifespan_s") is not None else (raw_ag.get("duration_s") or 0.0)
+    act_raw, life_raw = raw_ag.get("active_s"), raw_ag.get("lifespan_s")
+    dur_v = round(max(0.0, float(act_raw if act_raw is not None else (raw_ag.get("duration_s") if raw_ag.get("duration_s") is not None else (life_raw or 0.0)))), 1)
     return {
         "id": ag_id, "conversation_id": ag_cid, "role": role, "type_name": type_name,
         "status": "error" if (err_cnt > 0 and not clean_term) else "done", "phase": phase,
@@ -690,7 +691,7 @@ def _project_detail_agent(raw_ag: dict[str, Any], idx: int, sel_cid: str, projec
         "thinking_est_tokens": max(0, int(raw_ag.get("thinking_est_tokens") or 0)), "cache_hit_pct": cache_hit,
         "llm_calls": max(0, int(raw_ag.get("llm_calls") or 0)),
         "tool_calls": max(0, int(raw_ag.get("tool_calls_total") if raw_ag.get("tool_calls_total") is not None else (raw_ag.get("tool_calls") or 0))),
-        "duration_s": round(max(0.0, float(dur_raw)), 1), "error_count": err_cnt, "error_steps": err_cnt,
+        "duration_s": dur_v, "active_s": dur_v, "lifespan_s": round(max(0.0, float(life_raw)), 1) if life_raw is not None else dur_v, "error_count": err_cnt, "error_steps": err_cnt,
         "started_at": str(raw_ag.get("first_ts") or raw_ag.get("started_at") or "").strip(), "last_ts": str(raw_ag.get("last_ts") or "").strip(),
     }
 
@@ -738,7 +739,7 @@ def project_session_detail_to_live(
             "output_tokens": record.get("output_tokens") if record.get("output_tokens") is not None else fb.get("output_tokens"),
             "useful_tokens": useful, "total_tokens": tot, "cache_read_tokens": cache_t, "primary_model": fb_model,
             "workspace": project, "task_title": label, "llm_calls": record.get("llm_calls") or 0, "tool_calls": record.get("tool_calls") or 0,
-            "duration_s": record.get("duration_s") or 0.0, "first_ts": record.get("started_at") or "",
+            "duration_s": record.get("duration_s"), "active_s": record.get("active_s"), "lifespan_s": record.get("wall_clock_s") if record.get("wall_clock_s") is not None else record.get("lifespan_s"), "first_ts": record.get("started_at") or "",
             "last_ts": record.get("ended_at") or record.get("archived_at") or fb.get("ended_at") or fb.get("archived_at") or "",
         }, 0, sel_cid, project, fb_model)]
 
@@ -761,6 +762,9 @@ def project_session_detail_to_live(
         "session_last_ts": session_last_ts, "last_ts": session_last_ts, "phases": phases_info["phases"], "current_phase": phases_info["current_phase"],
     }
     neutral_wf = wf_slim if isinstance(wf_slim, dict) else {"available": False, "stage": "idle", "progress": "0/0", "progress_detail": build_live_progress(None), "is_active": False}
+    sum_act, sum_wall_raw = (d_sum.get("active_s") if d_sum.get("active_s") is not None else record.get("active_s")), (d_sum.get("wall_clock_s") if d_sum.get("wall_clock_s") is not None else record.get("wall_clock_s"))
+    sess_act = round(max(0.0, float(sum_act)), 1) if sum_act is not None else (round(max((float(sum_wall_raw or 0.0), *(a["duration_s"] for a in agents))), 1) if agents else round(max(0.0, float(sum_wall_raw or 0.0)), 1))
+    sess_wall = round(max(0.0, float(sum_wall_raw)), 1) if sum_wall_raw is not None else (round(max((a.get("lifespan_s", a["duration_s"]) for a in agents), default=sess_act), 1) if agents else sess_act)
     return {
         "changed": True, "unchanged": False, "signature": signature, "available": True, "archive_only": True,
         "brain_dir": brain_dir, "sessions": list(sessions_list), "session_started_at": session_started_at, "session_last_ts": session_last_ts,
@@ -774,7 +778,7 @@ def project_session_detail_to_live(
             "context_tokens": agents[0]["context_tokens"] if agents else 0, "thinking_est_tokens": sum(a["thinking_est_tokens"] for a in agents),
             "llm_calls": sum(a["llm_calls"] for a in agents), "tool_calls": sum(a["tool_calls"] for a in agents),
             "error_count": sum(a["error_count"] for a in agents),
-            "duration_s": round(max((float(d_sum.get("wall_clock_s") or 0.0), *(a["duration_s"] for a in agents))), 1) if agents else 0.0,
+            "duration_s": sess_act, "active_s": sess_act, "wall_clock_s": sess_wall,
             "session_started_at": session_started_at, "session_last_ts": session_last_ts, "background_tasks": 0,
         },
         "workflow": neutral_wf, "phases": phases_info["phases"], "current_phase": phases_info["current_phase"],

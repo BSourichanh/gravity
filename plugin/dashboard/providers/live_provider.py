@@ -17,7 +17,10 @@ from _shared.signal_bus import list_topic_signals
 from _shared.transcript_reader import extract_shell_nonzero_code, is_worktree_path, normalize_worktree_path, parse_iso_ts, read_jsonl_incremental, strip_file_uri
 from core.registry import resolve_gravity_home
 from dashboard.providers import enforce_payload_budget, normalize_plugin_roots, read_json_ro, short_digest, stat_token, truncate_preview, unchanged_response
-from dashboard.providers.live_phases import new_phase_metrics, new_phase_signals, update_root_phase_acc
+from dashboard.providers.live_phases import (
+    MAX_PHASE_STEP_DELTA_S, append_active_interval, intervals_duration_s, is_active_step_gap,
+    merge_active_intervals, new_phase_metrics, new_phase_signals, update_root_phase_acc,
+)
 from dashboard.providers.live_progress import (
     build_live_phases, build_live_progress, classify_agent_phase, collect_descendant_sig_tokens, collect_wf_refs_from_obj,
     discover_live_tree, normalize_phase_id, parse_wf_agent_refs, project_session_detail_to_live,
@@ -133,7 +136,7 @@ def _new_transcript_acc() -> dict[str, Any]:
         "last_non_sys_type": "", "last_non_sys_status": "", "last_non_sys_shell_nonzero": False, "last_planner_status": "",
         "last_planner_has_tools": False, "last_planner_terminal_tool": "", "trailing_after_planner_count": 0,
         "trailing_after_planner_all_clean_generic": False, "wf_child_refs": {}, "phase_signals": new_phase_signals(),
-        "phase_metrics": new_phase_metrics(), "has_swarm_activity": False,
+        "phase_metrics": new_phase_metrics(), "has_swarm_activity": False, "active_intervals": [],
     }
 
 
@@ -167,6 +170,10 @@ def _apply_transcript_obj(acc: dict[str, Any], obj: dict[str, Any], agent_id: st
         acc["last_step_index"] = max(acc["last_step_index"], clean_step)
     step_type, status = str(obj.get("type") or "").strip(), str(obj.get("status") or "").strip()
     update_root_phase_acc(acc, obj, prev_ts=prev_ts, cur_ts=ts)
+    if prev_ts and ts and is_active_step_gap(step_type, obj.get("content")) and (dt0 := parse_iso_ts(prev_ts)) is not None and (dt1 := parse_iso_ts(ts)) is not None:
+        if (d := max(0.0, (dt1 - dt0).total_seconds())) > 0.0:
+            t1_ep = dt1.timestamp()
+            append_active_interval(acc["active_intervals"], t1_ep - min(d, MAX_PHASE_STEP_DELTA_S), t1_ep)
     status_up = status.upper()
     if status:
         acc["last_status"] = status
@@ -272,6 +279,9 @@ def _build_agent_entry(
 ) -> dict[str, Any]:
     in_t, cache_t, out_t = acc["input_tokens"], acc["cache_read_tokens"], acc["output_tokens"]
     prompt_t, t0, t1 = in_t + cache_t, parse_iso_ts(acc["first_ts"]), parse_iso_ts(acc["last_ts"])
+    lifespan_s = round(max(0.0, (t1 - t0).total_seconds()), 1) if t0 and t1 else 0.0
+    active_s = round(intervals_duration_s(acc.get("active_intervals") or ()), 1)
+    idle_gap_s = round(max(0.0, lifespan_s - active_s), 1)
     resolved_phase = normalize_phase_id(phase) or classify_agent_phase({"id": agent_id, "role": role, "type_name": type_name, "source": source, "depth": depth, "phase_signals": acc.get("phase_signals")}, default="conception" if depth == 0 else "production")
     return {
         "id": agent_id, "conversation_id": cid, "role": role, "type_name": type_name, "status": status, "phase": resolved_phase,
@@ -281,7 +291,7 @@ def _build_agent_entry(
         "context_tokens": acc["context_tokens"], "max_context_tokens": acc["max_context_tokens"], "input_tokens": in_t,
         "useful_tokens": in_t + out_t, "cache_read_tokens": cache_t, "thinking_est_tokens": acc["thinking_chars"] // 4,
         "cache_hit_pct": round((cache_t / prompt_t) * 100.0, 2) if prompt_t > 0 else 0.0, "llm_calls": acc["llm_calls"],
-        "tool_calls": acc["tool_calls"], "duration_s": round(max(0.0, (t1 - t0).total_seconds()), 1) if t0 and t1 else 0.0,
+        "tool_calls": acc["tool_calls"], "duration_s": active_s, "active_s": active_s, "lifespan_s": lifespan_s, "idle_gap_s": idle_gap_s,
         "error_count": acc["error_count"], "error_steps": acc["error_count"], "started_at": acc["first_ts"], "last_ts": acc["last_ts"],
     }
 
@@ -567,7 +577,7 @@ def get_live_session_state(
     sessions_list = [_build_session_item(r, active_captures, recorded_by_cid, session_meta) for r in roots]
     if selected is None:
         empty_phases = build_live_phases(wf_state, architect_state=architect_state)
-        resp = {"changed": True, "unchanged": False, "signature": sig, "available": False, "brain_dir": str(b_dir), "sessions": sessions_list, "selected_session": None, "session_started_at": "", "session_last_ts": "", "agents": [], "recent_events": [], "summary": {"total_agents": 0, "active_agents": 0, "waiting_agents": 0, "done_agents": 0, "error_agents": 0, "session_started_at": "", "session_last_ts": ""}, "workflow": wf_slim, "phases": empty_phases["phases"], "current_phase": empty_phases["current_phase"]}
+        resp = {"changed": True, "unchanged": False, "signature": sig, "available": False, "brain_dir": str(b_dir), "sessions": sessions_list, "selected_session": None, "session_started_at": "", "session_last_ts": "", "agents": [], "recent_events": [], "summary": {"total_agents": 0, "active_agents": 0, "waiting_agents": 0, "done_agents": 0, "error_agents": 0, "duration_s": 0.0, "active_s": 0.0, "wall_clock_s": 0.0, "sum_agent_active_s": 0.0, "session_started_at": "", "session_last_ts": ""}, "workflow": wf_slim, "phases": empty_phases["phases"], "current_phase": empty_phases["current_phase"]}
         return {**resp, "warnings": extra_warnings} if extra_warnings else resp
     if selected.get("archive_only"):
         ao_payload = project_session_detail_to_live(detail_res, fallback_entry=selected.get("rec_meta") or sel_rec, cid=sel_cid_str, sessions_list=sessions_list, brain_dir=str(b_dir), signature=sig, wf_slim=wf_slim, architect_state=architect_state)
@@ -595,13 +605,21 @@ def get_live_session_state(
     hidden_subagents_count = count_hidden_window_children(b_dir, sel_cid, window_start_step=window_start_step, window_started_at=tree_started_at, root_first_ts=root_acc["first_ts"], read_json_fn=_read_json_cached, collect_wf_file_fn=wf_file_fn, first_ts_fn=first_ts_fn, collect_transcript_wf_fn=_collect_wf_children_from_transcript) if is_windowed else 0
     r_ws, r_kind = _resolve_agent_workspace(root_acc, uris=[], meta_cwd=root_cwd, root_ws=root_ws, root_parent=root_parent)
     is_arch = bool(selected.get("archived"))
+    agent_interval_lists: list[Sequence[tuple[float, float]]] = []
+
+    def _build_entry_collect(**kw: Any) -> dict[str, Any]:
+        acc_arg = kw.get("acc")
+        if isinstance(acc_arg, dict) and acc_arg.get("active_intervals"):
+            agent_interval_lists.append(acc_arg["active_intervals"])
+        return _build_agent_entry(**kw)
+
     agents, all_events = discover_live_tree(
         b_dir, sel_cid, root_aid=root_aid, root_role="Coordinator" if coord_member else "Session racine",
         root_type="coordinator" if coord_member else "root", root_acc=root_acc, coord_member=coord_member,
         root_model_hint=str((coord_member or {}).get("applied_model") or (coord_member or {}).get("model") or ""),
         root_ws=r_ws, root_ws_kind=r_kind, root_task_title=goal_title or swarm_title, root_parent=root_parent,
         plan_tasks=plan_tasks, session_meta=session_meta, is_archived=is_arch, read_json_fn=_read_json_cached,
-        collect_wf_file_fn=wf_file_fn, resolve_ws_fn=_resolve_agent_workspace, build_entry_fn=_build_agent_entry,
+        collect_wf_file_fn=wf_file_fn, resolve_ws_fn=_resolve_agent_workspace, build_entry_fn=_build_entry_collect,
         read_transcript_fn=lambda c_cid, c_aid: _read_jsonl_incremental(b_dir / c_cid / ".system_generated" / "logs" / "transcript.jsonl", _TRANSCRIPT_CACHE, _new_transcript_acc, lambda a, o, _id=c_aid, _cid=c_cid: _apply_transcript_obj(a, o, _id, parent_cid=_cid)),
         include_events=include_events, window_start_step=window_start_step, window_started_at=tree_started_at, first_ts_fn=first_ts_fn,
     )
@@ -615,6 +633,10 @@ def get_live_session_state(
     start_ts_list, last_ts_list = [str(a["started_at"]) for a in agents if a.get("started_at")], [str(a["last_ts"]) for a in agents if a.get("last_ts")]
     session_started_at = min(start_ts_list, key=lambda s: (parse_iso_ts(s) or datetime.max.replace(tzinfo=timezone.utc), s)) if start_ts_list else root_acc["first_ts"]
     session_last_ts = max(last_ts_list, key=lambda s: (parse_iso_ts(s) or datetime.min.replace(tzinfo=timezone.utc), s)) if last_ts_list else root_acc["last_ts"]
+    st_dt, en_dt = parse_iso_ts(session_started_at), parse_iso_ts(session_last_ts)
+    wall_clock_s = round(max(0.0, (en_dt - st_dt).total_seconds()), 1) if st_dt and en_dt else 0.0
+    session_active_s = round(intervals_duration_s(merge_active_intervals(agent_interval_lists)), 1)
+    sum_agent_active_s = round(sum(float(a.get("active_s") or 0.0) for a in agents), 1)
     sel_updated_at = str((sel_cap or {}).get("updated_at") or ("" if isolate_reused else (sel_rec.get("archived_at") or sel_rec.get("ended_at"))) or sel_meta.get("updated_at") or session_last_ts or "")
     payload: dict[str, Any] = {
         "changed": True, "unchanged": False, "signature": sig, "available": True, "archive_only": False, "brain_dir": str(b_dir), "sessions": sessions_list,
@@ -631,7 +653,7 @@ def get_live_session_state(
             "session_last_ts": session_last_ts, "last_ts": root_acc["last_ts"], "phases": phases_info["phases"], "current_phase": phases_info["current_phase"],
         },
         "agents": agents, "recent_events": all_events if include_events else [],
-        "summary": {"total_agents": len(agents), "active_agents": sc["active"], "waiting_agents": sc["waiting"], "done_agents": sc["done"], "error_agents": sc["error"], "useful_tokens": tot_useful, "cache_read_tokens": tot_cache, "cache_hit_pct": round((tot_cache / tot_prompt) * 100.0, 2) if tot_prompt > 0 else 0.0, "max_context_tokens": max((a["max_context_tokens"] for a in agents), default=0), "context_tokens": agents[0]["context_tokens"], "thinking_est_tokens": sum(a["thinking_est_tokens"] for a in agents), "llm_calls": sum(a["llm_calls"] for a in agents), "tool_calls": sum(a["tool_calls"] for a in agents), "error_count": sum(a["error_count"] for a in agents), "duration_s": max((a["duration_s"] for a in agents), default=0.0), "session_started_at": session_started_at, "session_last_ts": session_last_ts, "background_tasks": root_task_logs_count},
+        "summary": {"total_agents": len(agents), "active_agents": sc["active"], "waiting_agents": sc["waiting"], "done_agents": sc["done"], "error_agents": sc["error"], "useful_tokens": tot_useful, "cache_read_tokens": tot_cache, "cache_hit_pct": round((tot_cache / tot_prompt) * 100.0, 2) if tot_prompt > 0 else 0.0, "max_context_tokens": max((a["max_context_tokens"] for a in agents), default=0), "context_tokens": agents[0]["context_tokens"], "thinking_est_tokens": sum(a["thinking_est_tokens"] for a in agents), "llm_calls": sum(a["llm_calls"] for a in agents), "tool_calls": sum(a["tool_calls"] for a in agents), "error_count": sum(a["error_count"] for a in agents), "duration_s": session_active_s, "active_s": session_active_s, "wall_clock_s": wall_clock_s, "sum_agent_active_s": sum_agent_active_s, "session_started_at": session_started_at, "session_last_ts": session_last_ts, "background_tasks": root_task_logs_count},
         "workflow": wf_slim, "phases": phases_info["phases"], "current_phase": phases_info["current_phase"],
     }
     return enforce_payload_budget(payload, ("recent_events", "agents", "sessions"), max_bytes=MAX_PAYLOAD_BYTES)

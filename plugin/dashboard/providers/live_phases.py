@@ -33,6 +33,7 @@ _PLAN_PROMPT_RE = re.compile(r"^/(?:plan(?::[a-z0-9_-]+)?|gravity-architect(?::g
 _CONCEPTION_PROMPT_RE = re.compile(r"^/(?:grill-me(?::[a-z0-9_-]+)?|gravity-architect(?::gravity-architect)?|gravity-workflow(?::gravity-workflow)?)(?:\s|$)", re.IGNORECASE)
 _SWARM_PROMPT_RE = re.compile(r"^/swarm(?::[a-z0-9_-]+)?(?:\s|$)", re.IGNORECASE)
 _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL | re.IGNORECASE)
+_OWN_TASK_SENDER_RE = re.compile(r"\bsender=[^\s]+/task-\d+\b")
 
 
 def normalize_phase_id(raw: Any) -> str:
@@ -119,6 +120,47 @@ def _record_phase_signal(ps: dict[str, Any], phase: str, *, allow_validation: bo
         ps["last_phase"] = phase
 
 
+def is_active_step_gap(step_type: str, content: Any) -> bool:
+    """Return True when the elapsed gap before this step counts as agent active work."""
+    stype = str(step_type or "").strip()
+    if stype == "USER_INPUT":
+        return False
+    if stype == "SYSTEM_MESSAGE":
+        text = content if isinstance(content, str) else str(content or "")
+        return bool(_OWN_TASK_SENDER_RE.search(text) or 'Task id "' in text)
+    return True
+
+
+def merge_active_intervals(interval_lists: Sequence[Sequence[tuple[float, float]]]) -> list[tuple[float, float]]:
+    """Merge sequences of `(start_ep, end_ep)` pairs into sorted disjoint intervals."""
+    raw = sorted((float(s), float(e)) for seq in interval_lists for s, e in seq if float(e) > float(s))
+    merged: list[tuple[float, float]] = []
+    for s, e in raw:
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def append_active_interval(intervals: list[tuple[float, float]], start_ep: float, end_ep: float) -> None:
+    """Insert `(start_ep, end_ep)` into sorted disjoint `intervals` in place."""
+    s, e = float(start_ep), float(end_ep)
+    if e <= s:
+        return
+    if not intervals or s > intervals[-1][1]:
+        intervals.append((s, e))
+    elif s >= intervals[-1][0]:
+        intervals[-1] = (intervals[-1][0], max(intervals[-1][1], e))
+    else:
+        intervals[:] = merge_active_intervals((intervals, ((s, e),)))
+
+
+def intervals_duration_s(intervals: Sequence[tuple[float, float]]) -> float:
+    """Return total duration in seconds covered by `intervals`."""
+    return sum(e - s for s, e in merge_active_intervals((intervals,))) if intervals else 0.0
+
+
 def update_root_phase_acc(acc: dict[str, Any], obj: dict[str, Any], *, prev_ts: str = "", cur_ts: str = "") -> str:
     """Incrementally update `phase_signals` and `phase_metrics` on `acc` for one transcript step."""
     ps = acc.setdefault("phase_signals", new_phase_signals())
@@ -149,7 +191,7 @@ def update_root_phase_acc(acc: dict[str, Any], obj: dict[str, Any], *, prev_ts: 
         b["tokens"] += useful_t + cache_t
         b["llm_calls"] += 1
 
-    if prev_ts and cur_ts and (dt0 := parse_iso_ts(prev_ts)) is not None and (dt1 := parse_iso_ts(cur_ts)) is not None:
+    if prev_ts and cur_ts and is_active_step_gap(step_type, obj.get("content")) and (dt0 := parse_iso_ts(prev_ts)) is not None and (dt1 := parse_iso_ts(cur_ts)) is not None:
         pm[step_phase]["duration_s"] += min(MAX_PHASE_STEP_DELTA_S, max(0.0, (dt1 - dt0).total_seconds()))
     return step_phase
 
@@ -193,7 +235,7 @@ def apply_phase_buckets(
 
 __all__ = [
     "CYCLE_PHASES", "MAX_PHASE_STEP_DELTA_S", "PHASE_IDS", "PHASE_INDEX",
-    "apply_phase_buckets", "classify_tool_phase", "classify_user_input_phase",
-    "classify_write_phase", "new_phase_metrics", "new_phase_signals",
-    "normalize_phase_id", "update_root_phase_acc",
+    "append_active_interval", "apply_phase_buckets", "classify_tool_phase", "classify_user_input_phase",
+    "classify_write_phase", "intervals_duration_s", "is_active_step_gap", "merge_active_intervals",
+    "new_phase_metrics", "new_phase_signals", "normalize_phase_id", "update_root_phase_acc",
 ]

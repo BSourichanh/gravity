@@ -939,6 +939,41 @@ class TestAuditColonCodeAndLiveSpiCache(unittest.TestCase):
                 self.assertTrue(s3["unchanged"])
                 self.assertEqual(calls[2:], [("metrics", "live-meta", "lm-1"), ("workflow", "workflow", "wf-1")])
 
+    def test_project_session_detail_active_duration_priority_and_summary_only_fallback(self) -> None:
+        from dashboard.providers import live_progress
+
+        # Explicit active_s=0.0 is NOT shadowed by lifespan_s or duration_s
+        ag_zero = live_progress._project_detail_agent(
+            {"conversation_id": "c1", "active_s": 0.0, "duration_s": 12.0, "lifespan_s": 90.0},
+            0, "c1", "gravity", "m",
+        )
+        self.assertEqual((ag_zero["duration_s"], ag_zero["active_s"], ag_zero["lifespan_s"]), (0.0, 0.0, 90.0))
+
+        # duration_s is prioritized before lifespan_s when active_s is absent
+        ag_dur = live_progress._project_detail_agent(
+            {"conversation_id": "c2", "duration_s": 25.0, "lifespan_s": 90.0},
+            0, "c2", "gravity", "m",
+        )
+        self.assertEqual((ag_dur["duration_s"], ag_dur["active_s"], ag_dur["lifespan_s"]), (25.0, 25.0, 90.0))
+
+        # summary_only: record.active_s takes precedence while preserving wall_clock_s
+        sum_modern = live_progress.project_session_detail_to_live({
+            "found": True, "summary_only": True, "conversation_id": "c3",
+            "record": {"conversation_id": "c3", "active_s": 33.5, "wall_clock_s": 210.0},
+            "detail": {"project": "gravity"},
+        })
+        self.assertEqual((sum_modern["summary"]["duration_s"], sum_modern["summary"]["active_s"], sum_modern["summary"]["wall_clock_s"]), (33.5, 33.5, 210.0))
+        self.assertEqual((sum_modern["agents"][0]["duration_s"], sum_modern["agents"][0]["lifespan_s"]), (33.5, 210.0))
+
+        # summary_only legacy: record without active_s falls back cleanly to wall_clock_s
+        sum_legacy = live_progress.project_session_detail_to_live({
+            "found": True, "summary_only": True, "conversation_id": "c4",
+            "record": {"conversation_id": "c4", "wall_clock_s": 180.0},
+            "detail": {"project": "gravity"},
+        })
+        self.assertEqual((sum_legacy["summary"]["duration_s"], sum_legacy["summary"]["active_s"], sum_legacy["summary"]["wall_clock_s"]), (180.0, 180.0, 180.0))
+        self.assertEqual((sum_legacy["agents"][0]["duration_s"], sum_legacy["agents"][0]["lifespan_s"]), (180.0, 180.0))
+
 
 if __name__ == "__main__":
     unittest.main()

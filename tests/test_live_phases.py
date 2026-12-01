@@ -486,6 +486,55 @@ else:
         res_compat = live_progress.build_live_phases(None, agents=[root_ag], signals=acc_full["phase_signals"])
         self.assertEqual({p["id"]: p["useful_tokens"] for p in res_compat["phases"]}, {"conception": 0, "planification": 0, "production": 0, "validation": 1450})
 
+    def test_active_step_gap_intervals_and_root_phase_duration_exclusion(self) -> None:
+        self.assertFalse(live_phases.is_active_step_gap("USER_INPUT", "hello"))
+        self.assertFalse(live_phases.is_active_step_gap("SYSTEM_MESSAGE", "[Message] sender=system content=wake"))
+        self.assertFalse(live_phases.is_active_step_gap("SYSTEM_MESSAGE", "[Message] sender=ba97a7b3-4693-41b7-b92f-2de319a00fd7 content=done"))
+        self.assertTrue(live_phases.is_active_step_gap("SYSTEM_MESSAGE", "[Message] sender=ba97a7b3-4693-41b7-b92f-2de319a00fd7/task-12 content=done"))
+        self.assertTrue(live_phases.is_active_step_gap("SYSTEM_MESSAGE", 'Task id "conv/task-3" finished'))
+        self.assertTrue(live_phases.is_active_step_gap("PLANNER_RESPONSE", ""))
+        self.assertTrue(live_phases.is_active_step_gap("GENERIC", "output"))
+
+        ivs: list[tuple[float, float]] = []
+        live_phases.append_active_interval(ivs, 100.0, 110.0)
+        live_phases.append_active_interval(ivs, 110.0, 125.0)
+        live_phases.append_active_interval(ivs, 120.0, 130.0)
+        live_phases.append_active_interval(ivs, 150.0, 160.0)
+        live_phases.append_active_interval(ivs, 95.0, 102.0)  # out-of-order overlap
+        live_phases.append_active_interval(ivs, 200.0, 200.0)  # empty ignored
+        self.assertEqual(ivs, [(95.0, 130.0), (150.0, 160.0)])
+        self.assertEqual(live_phases.intervals_duration_s(ivs), 45.0)
+        merged = live_phases.merge_active_intervals([ivs, [(125.0, 155.0), (170.0, 180.0)]])
+        self.assertEqual(merged, [(95.0, 160.0), (170.0, 180.0)])
+        self.assertEqual(live_phases.intervals_duration_s(merged), 75.0)
+
+        acc = live_provider._new_transcript_acc()
+        steps = [
+            {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T10:00:00Z", "content": "/gravity-architect \"feat\""},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T10:00:10Z", "input_tokens": 100, "output_tokens": 20, "tool_calls": [{"name": "ask_question", "args": {}}]},
+            # 10 min human pause before USER_INPUT -> excluded
+            {"step_index": 2, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T10:10:10Z", "content": "ok"},
+            {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T10:10:25Z", "input_tokens": 100, "output_tokens": 20, "tool_calls": [{"name": "edit_file", "args": {"Path": "/tmp/repo/a.py"}}]},
+            # 5 min subagent wake SYSTEM_MESSAGE -> excluded
+            {"step_index": 4, "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": "2026-12-01T10:15:25Z", "content": "[Message] sender=11111111-2222-3333-4444-555555555555 content=done"},
+            # 200s own background task SYSTEM_MESSAGE -> included and capped at 120s
+            {"step_index": 5, "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": "2026-12-01T10:18:45Z", "content": "[Message] sender=aaaaaaaa/task-4 finished"},
+            # Non-monotonic timestamp -> 0s (never negative)
+            {"step_index": 6, "type": "GENERIC", "status": "DONE", "created_at": "2026-12-01T10:18:40Z", "content": "skew"},
+        ]
+        for st in steps:
+            live_provider._apply_transcript_obj(acc, st, "root-gap")
+        self.assertEqual(acc["phase_metrics"]["conception"]["duration_s"], 10.0)
+        self.assertEqual(acc["phase_metrics"]["production"]["duration_s"], 135.0)
+        ag = live_provider._build_agent_entry(
+            agent_id="root-gap", cid="c-gap", role="Session racine", type_name="root",
+            status="done", acc=acc, model_hint="m", workspace="gravity", workspace_kind="code", task_title="",
+        )
+        self.assertEqual(ag["active_s"], 145.0)
+        self.assertEqual(ag["duration_s"], 145.0)
+        self.assertEqual(ag["lifespan_s"], 1120.0)
+        self.assertEqual(ag["idle_gap_s"], 975.0)
+
 
 if __name__ == "__main__":
     unittest.main()

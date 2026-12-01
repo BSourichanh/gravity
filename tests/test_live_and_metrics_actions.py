@@ -1524,6 +1524,107 @@ else:
                 self.assertTrue(st_t2["changed"])
                 self.assertEqual(st_t2["agents"][0]["status"], "waiting")
 
+    def test_live_session_active_interval_union_window_and_archive_projection(self) -> None:
+        live_provider.reset_live_cache()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _clean_env(), clear=True):
+            tmp_path = Path(tmp)
+            brain, g_home = tmp_path / "brain", tmp_path / "gravity"
+            m_home, wf_home = g_home / "metrics", g_home / "workflow"
+            m_home.mkdir(parents=True)
+            wf_home.mkdir(parents=True)
+
+            root_cid = "77777777-1111-2222-3333-444444444444"
+            w1_cid = "88888888-1111-2222-3333-444444444444"
+            w2_cid = "99999999-1111-2222-3333-444444444444"
+
+            # Root: prior window step at 09:00, then current run 10:00:00 -> 10:12:00 with human pause & subagent wake
+            _write_jsonl(brain / root_cid / ".system_generated" / "logs" / "transcript.jsonl", [
+                {"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T09:00:00Z", "input_tokens": 999},
+                {"step_index": 1, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T10:00:00Z", "content": "/swarm"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T10:00:20Z", "input_tokens": 100, "output_tokens": 20},
+                # 5 min wait while workers execute (wakes via SYSTEM_MESSAGE without /task-) -> excluded
+                {"step_index": 3, "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": "2026-12-01T10:05:20Z", "content": "[Message] sender=88888888-1111-2222-3333-444444444444 content=done"},
+                # 60s own task notification -> included
+                {"step_index": 4, "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": "2026-12-01T10:06:20Z", "content": 'Task id "77777777/task-2" finished'},
+                # 340s human pause before USER_INPUT -> excluded
+                {"step_index": 5, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T10:12:00Z", "content": "close"},
+            ])
+            # Worker 1 active [10:00:10, 10:01:10] (60s, overlaps root [10:00:00, 10:00:20] by 10s)
+            _write_jsonl(brain / w1_cid / ".system_generated" / "logs" / "transcript.jsonl", [
+                {"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T10:00:10Z", "input_tokens": 50},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T10:01:10Z", "input_tokens": 50},
+            ])
+            # Worker 2 active [10:00:30, 10:01:30] (60s, overlaps w1 by 40s)
+            _write_jsonl(brain / w2_cid / ".system_generated" / "logs" / "transcript.jsonl", [
+                {"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T10:00:30Z", "input_tokens": 50},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T10:01:30Z", "input_tokens": 50},
+            ])
+            sg = brain / root_cid / ".system_generated"
+            (sg / "swarm").mkdir(parents=True)
+            (sg / "swarm" / "members.json").write_text(json.dumps({
+                "title": "Wave Active",
+                "members": {
+                    "coordinator": {"conversation_id": root_cid, "role": "coordinator"},
+                    "w1": {"conversation_id": w1_cid, "role": "worker"},
+                    "w2": {"conversation_id": w2_cid, "role": "worker"},
+                },
+            }), encoding="utf-8")
+
+            plugins_root = tmp_path / "plugins"
+            spi_script = """\
+import argparse, json, pathlib, sys
+p = argparse.ArgumentParser()
+p.add_argument("--view", default="")
+p.add_argument("--since-signature", default="")
+p.add_argument("--json", action="store_true")
+a = p.parse_args()
+req = json.loads(sys.stdin.read() or "{}")
+m_home = pathlib.Path((req.get("context") or {}).get("metrics_home") or ".")
+if a.view == "live-meta":
+    caps = json.loads((m_home / "caps.json").read_text(encoding="utf-8"))
+    print(json.dumps({"ok": True, "active_captures": caps, "session_meta": {}, "recorded_by_cid": {}, "recent_archived": [], "signature": "lm-act"}))
+else:
+    print(json.dumps({"found": False}))
+"""
+            _write_spi_plugin(plugins_root, mod_id="metrics", plugin_name="gravity-metrics", script_body=spi_script, views=["live-meta", "session-detail"], actions=[])
+            (m_home / "caps.json").write_text(json.dumps({root_cid: {"label": "Win Run", "project": "gravity", "start_step": 1, "started_at": "2026-12-01T10:00:00Z"}}), encoding="utf-8")
+
+            st = api.get_live_session_state(session_id=root_cid, gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root])
+            by_id = {a["id"]: a for a in st["agents"]}
+            # Root: [10:00:00, 10:00:20] (20s) + [10:05:20, 10:06:20] (60s) = 80s active, lifespan 720s
+            self.assertEqual((by_id["coordinator"]["active_s"], by_id["coordinator"]["duration_s"], by_id["coordinator"]["lifespan_s"], by_id["coordinator"]["idle_gap_s"]), (80.0, 80.0, 720.0, 640.0))
+            self.assertEqual((by_id["w1"]["active_s"], by_id["w2"]["active_s"]), (60.0, 60.0))
+            # Union: [10:00:00, 10:01:30] (90s) + [10:05:20, 10:06:20] (60s) = 150s < sum(200s) <= wall_clock_s(720s)
+            self.assertEqual(st["summary"]["active_s"], 150.0)
+            self.assertEqual(st["summary"]["duration_s"], 150.0)
+            self.assertEqual(st["summary"]["wall_clock_s"], 720.0)
+            self.assertEqual(st["summary"]["sum_agent_active_s"], 200.0)
+            self.assertLessEqual(st["summary"]["active_s"], st["summary"]["wall_clock_s"])
+
+            # Archive projection: modern active_s vs legacy fallback
+            proj_modern = live_progress.project_session_detail_to_live({
+                "found": True, "conversation_id": "aaaa", "label": "Modern",
+                "record": {"conversation_id": "aaaa", "active_s": 55.0, "wall_clock_s": 400.0},
+                "detail": {
+                    "project": "gravity",
+                    "summary": {"first_ts": "2026-12-01T10:00:00Z", "last_ts": "2026-12-01T10:06:40Z", "active_s": 45.0, "wall_clock_s": 400.0},
+                    "agents": [{"conversation_id": "aaaa", "agent_id": "root", "depth": 0, "active_s": 45.0, "lifespan_s": 400.0}],
+                },
+            })
+            self.assertEqual((proj_modern["summary"]["duration_s"], proj_modern["summary"]["active_s"], proj_modern["summary"]["wall_clock_s"]), (45.0, 45.0, 400.0))
+            self.assertEqual((proj_modern["agents"][0]["duration_s"], proj_modern["agents"][0]["active_s"], proj_modern["agents"][0]["lifespan_s"]), (45.0, 45.0, 400.0))
+
+            proj_legacy = live_progress.project_session_detail_to_live({
+                "found": True, "conversation_id": "bbbb", "label": "Legacy",
+                "detail": {
+                    "project": "gravity",
+                    "summary": {"first_ts": "2026-12-01T10:00:00Z", "last_ts": "2026-12-01T10:05:00Z", "wall_clock_s": 300.0},
+                    "agents": [{"conversation_id": "bbbb", "agent_id": "root", "depth": 0, "lifespan_s": 240.0}],
+                },
+            })
+            self.assertEqual((proj_legacy["summary"]["duration_s"], proj_legacy["summary"]["active_s"], proj_legacy["summary"]["wall_clock_s"]), (300.0, 300.0, 300.0))
+            self.assertEqual((proj_legacy["agents"][0]["duration_s"], proj_legacy["agents"][0]["lifespan_s"]), (240.0, 240.0))
+
 
 if __name__ == "__main__":
     unittest.main()
