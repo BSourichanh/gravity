@@ -256,6 +256,8 @@ class TestMcpServer(unittest.TestCase):
 
         arch_tool = next(t for t in tools if t["name"] == "gravity_get_architect_state")
         self.assertIn("atelier", arch_tool["inputSchema"]["properties"])
+        live_tool = next(t for t in tools if t["name"] == "gravity_get_live_session")
+        self.assertEqual(live_tool["inputSchema"]["properties"]["full_conversation"]["type"], "boolean")
 
         for app_tool in tools[1:]:
             self.assertEqual(app_tool["_meta"]["ui"]["visibility"], ["app"])
@@ -536,6 +538,13 @@ class TestMcpServer(unittest.TestCase):
                 ctx=ctx,
             )["result"]["structuredContent"]  # type: ignore[index]
             self.assertTrue(lv2["unchanged"])
+            lv_full = mcp_server.handle_jsonrpc_message(
+                {"jsonrpc": "2.0", "id": 1130, "method": "tools/call", "params": {"name": "gravity_get_live_session", "arguments": {"since_signature": lv1["signature"], "full_conversation": True}}},
+                ctx=ctx,
+            )["result"]["structuredContent"]  # type: ignore[index]
+            self.assertTrue(lv_full["changed"])
+            self.assertTrue(lv_full["selected_session"]["full_conversation"])
+            self.assertEqual(lv_full["selected_session"]["session_key"], live_cid)
 
             act_ok = mcp_server.handle_jsonrpc_message(
                 {

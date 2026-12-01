@@ -398,6 +398,7 @@ def _handle_get_live_session(args: dict[str, Any], ctx: dict[str, Any]) -> dict[
         session_id=str(args.get("session_id") or "").strip(),
         since_signature=str(args.get("since_signature") or "").strip(),
         include_events=bool(args.get("include_events", True)),
+        full_conversation=bool(args.get("full_conversation", False)),
         ws=str(args.get("ws") or "").strip(),
         gravity_home=ctx.get("gravity_home"),
         brain_dir=ctx.get("brain_dir"),

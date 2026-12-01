@@ -89,6 +89,10 @@ def build_tool_definitions(valid_views: Sequence[str], app_uri: str) -> list[dic
                         "type": "boolean",
                         "description": "Inclure le flux d'événements récents (défaut : true).",
                     },
+                    "full_conversation": {
+                        "type": "boolean",
+                        "description": "Inclure tout l'historique de la conversation réutilisée sans fenêtrage start_step (défaut : false).",
+                    },
                 },
             },
             "_meta": {"ui": {"visibility": ["app"]}},

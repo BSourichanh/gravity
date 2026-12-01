@@ -1141,6 +1141,153 @@ else:
             self.assertTrue(st_v2["changed"])
             self.assertEqual(st_v2["selected_session"]["label"], "updated-cap")
 
+    def test_collision_archives_48h_multi_agent_and_gravity_priority(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _clean_env(), clear=True):
+            tmp_path = Path(tmp)
+            brain = tmp_path / "brain"
+            g_home = tmp_path / "gravity"
+            m_home, wf_home, plugins_root = g_home / "metrics", g_home / "workflow", tmp_path / "plugins"
+            m_home.mkdir(parents=True)
+            wf_home.mkdir(parents=True)
+
+            # 1) Collision archives on reused conversation_id + distinct detail_slug
+            live_cid = "11111111-1111-1111-1111-111111111111"
+            purged_cid = "22222222-2222-2222-2222-222222222222"
+            _write_jsonl(
+                brain / live_cid / ".system_generated" / "logs" / "transcript.jsonl",
+                [{"step_index": 5, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T10:00:00Z", "input_tokens": 100, "output_tokens": 20}],
+            )
+            (m_home / "live_index.json").write_text(
+                json.dumps({
+                    "active_captures": {live_cid: {"label": "New Live Run", "project": "gravity", "start_step": 5, "updated_at": "2026-12-01T10:01:00Z"}},
+                    "session_meta": {},
+                    "recorded_by_cid": {
+                        live_cid: {"conversation_id": live_cid, "label": "Old Run 2", "project": "gravity", "status": "archived", "detail_slug": "old-run-2", "ended_at": "2026-12-01T09:00:00Z"},
+                        purged_cid: {"conversation_id": purged_cid, "label": "Purged", "project": "gravity", "status": "archived", "detail_slug": "purged-run", "ended_at": "2026-12-01T08:00:00Z"},
+                    },
+                    "recent_archived": [
+                        {"conversation_id": live_cid, "label": "Old Run 2", "project": "gravity", "status": "archived", "detail_slug": "old-run-2", "ended_at": "2026-12-01T09:00:00Z"},
+                        {"conversation_id": live_cid, "label": "Old Run 1", "project": "gravity", "status": "archived", "detail_slug": "old-run-1", "ended_at": "2026-12-01T08:30:00Z"},
+                        {"conversation_id": live_cid, "label": "No Slug", "project": "gravity", "status": "archived", "detail_slug": "", "ended_at": "2026-12-01T07:00:00Z"},
+                        {"conversation_id": purged_cid, "label": "Purged", "project": "gravity", "status": "archived", "detail_slug": "purged-run", "ended_at": "2026-12-01T08:00:00Z"},
+                    ],
+                    "details": {
+                        "old-run-1": {
+                            "found": True, "source": "report_json", "summary_only": False, "slug": "old-run-1",
+                            "conversation_id": live_cid, "label": "Old Run 1",
+                            "record": {"conversation_id": live_cid, "label": "Old Run 1", "project": "gravity", "detail_slug": "old-run-1", "ended_at": "2026-12-01T08:30:00Z"},
+                            "detail": {"root_conversation_id": live_cid, "label": "Old Run 1", "project": "gravity", "agents": [{"conversation_id": live_cid, "agent_id": "coordinator", "depth": 0, "input_tokens": 300, "output_tokens": 50}]},
+                        },
+                        "old-run-2": {
+                            "found": True, "source": "report_json", "summary_only": False, "slug": "old-run-2",
+                            "conversation_id": live_cid, "label": "Old Run 2",
+                            "record": {"conversation_id": live_cid, "label": "Old Run 2", "project": "gravity", "detail_slug": "old-run-2", "ended_at": "2026-12-01T09:00:00Z"},
+                            "detail": {"root_conversation_id": live_cid, "label": "Old Run 2", "project": "gravity", "agents": [{"conversation_id": live_cid, "agent_id": "coordinator", "depth": 0, "input_tokens": 500, "output_tokens": 80}]},
+                        },
+                        purged_cid: {
+                            "found": True, "source": "report_json", "summary_only": False, "slug": "purged-run",
+                            "conversation_id": purged_cid, "label": "Purged",
+                            "record": {"conversation_id": purged_cid, "label": "Purged", "project": "gravity", "detail_slug": "purged-run", "ended_at": "2026-12-01T08:00:00Z"},
+                            "detail": {"root_conversation_id": purged_cid, "label": "Purged", "project": "gravity", "agents": [{"conversation_id": purged_cid, "agent_id": "root-p", "depth": 0, "input_tokens": 100, "output_tokens": 10}]},
+                        },
+                    },
+                }),
+                encoding="utf-8",
+            )
+            coll_spi = """\
+import argparse, json, pathlib, sys
+p = argparse.ArgumentParser()
+p.add_argument("--view", default="")
+p.add_argument("--since-signature", default="")
+p.add_argument("--json", action="store_true")
+a = p.parse_args()
+req = json.loads(sys.stdin.read() or "{}")
+m_home = pathlib.Path((req.get("context") or {}).get("metrics_home") or ".")
+idx = json.loads((m_home / "live_index.json").read_text(encoding="utf-8"))
+if a.view == "live-meta":
+    print(json.dumps({"ok": True, "active_captures": idx["active_captures"], "session_meta": idx["session_meta"], "recorded_by_cid": idx["recorded_by_cid"], "recent_archived": idx["recent_archived"], "signature": "lm-coll"}))
+elif a.view == "session-detail":
+    target = str((req.get("params") or {}).get("target") or "").strip()
+    (m_home / "detail_targets.log").open("a", encoding="utf-8").write(target + "\\n")
+    print(json.dumps(idx["details"].get(target) or {"found": False, "target": target}))
+"""
+            _write_spi_plugin(plugins_root, mod_id="metrics", plugin_name="gravity-metrics", script_body=coll_spi, views=["metrics", "live-meta", "session-detail"], actions=[])
+
+            st_def = api.get_live_session_state(gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root])
+            self.assertEqual([s["session_key"] for s in st_def["sessions"]], [live_cid, "old-run-2", "old-run-1", purged_cid])
+            by_key = {s["session_key"]: s for s in st_def["sessions"]}
+            self.assertTrue(by_key[live_cid]["is_live"])
+            self.assertTrue(by_key[live_cid]["captured"])
+            self.assertEqual((by_key["old-run-1"]["conversation_id"], by_key["old-run-1"]["archive_only"], by_key["old-run-1"]["archived"], by_key["old-run-1"]["captured"], by_key["old-run-1"]["label"]), (live_cid, True, True, False, "Old Run 1"))
+            self.assertEqual((by_key["old-run-2"]["conversation_id"], by_key["old-run-2"]["archive_only"], by_key["old-run-2"]["label"]), (live_cid, True, "Old Run 2"))
+
+            st_old1 = api.get_live_session_state(session_id="old-run-1", since_signature=st_def["signature"], gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root])
+            self.assertTrue(st_old1["changed"])
+            self.assertTrue(st_old1["archive_only"])
+            self.assertEqual((st_old1["selected_session"]["session_key"], st_old1["selected_session"]["conversation_id"], st_old1["selected_session"]["label"]), ("old-run-1", live_cid, "Old Run 1"))
+            self.assertEqual(st_old1["summary"]["useful_tokens"], 350)
+
+            st_live = api.get_live_session_state(session_id=live_cid, since_signature=st_old1["signature"], gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root])
+            self.assertTrue(st_live["changed"])
+            self.assertFalse(st_live["archive_only"])
+            self.assertEqual((st_live["selected_session"]["session_key"], st_live["selected_session"]["label"]), (live_cid, "New Live Run"))
+
+            st_old2 = api.get_live_session_state(session_id="old-run-2", since_signature=st_live["signature"], gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root])
+            self.assertEqual((st_old2["selected_session"]["session_key"], st_old2["summary"]["useful_tokens"]), ("old-run-2", 580))
+            called_targets = (m_home / "detail_targets.log").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(called_targets, ["old-run-1", "old-run-2"])
+
+            # 2) 48h multi-agent eligibility + <6h Gravity signal prioritization
+            live_provider.reset_live_cache()
+            brain2 = tmp_path / "brain2"
+            m_home2 = tmp_path / "metrics2"
+            m_home2.mkdir()
+            bare_fresh_cid = "aaaaaaaa-0000-0000-0000-000000000001"
+            gravity_meta_cid = "bbbbbbbb-0000-0000-0000-000000000002"
+            multi_sub_18h_cid = "cccccccc-0000-0000-0000-000000000003"
+            multi_swarm_30h_cid = "dddddddd-0000-0000-0000-000000000004"
+            simple_10h_cid = "eeeeeeee-0000-0000-0000-000000000005"
+            arch_multi_12h_cid = "ffffffff-0000-0000-0000-000000000006"
+            too_old_multi_60h_cid = "99999999-0000-0000-0000-000000000007"
+            worker_18h_cid = "12121212-0000-0000-0000-000000000008"
+            worker_30h_cid = "13131313-0000-0000-0000-000000000009"
+
+            for cid_i in (bare_fresh_cid, gravity_meta_cid, multi_sub_18h_cid, multi_swarm_30h_cid, simple_10h_cid, arch_multi_12h_cid, too_old_multi_60h_cid, worker_18h_cid, worker_30h_cid):
+                _write_jsonl(brain2 / cid_i / ".system_generated" / "logs" / "transcript.jsonl", [{"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T00:00:00Z"}])
+            (brain2 / multi_sub_18h_cid / ".system_generated" / "subagents").mkdir(parents=True)
+            (brain2 / multi_sub_18h_cid / ".system_generated" / "subagents" / f"{worker_18h_cid}.json").write_text(json.dumps({"conversationId": worker_18h_cid, "state": "SUBAGENT_STATE_COMPLETED"}), encoding="utf-8")
+            (brain2 / multi_swarm_30h_cid / ".system_generated" / "swarm").mkdir(parents=True)
+            (brain2 / multi_swarm_30h_cid / ".system_generated" / "swarm" / "members.json").write_text(json.dumps({"members": {"coordinator": {"conversation_id": multi_swarm_30h_cid}, "w1": {"conversation_id": worker_30h_cid}}}), encoding="utf-8")
+            (brain2 / arch_multi_12h_cid / ".system_generated" / "subagents").mkdir(parents=True)
+            (brain2 / arch_multi_12h_cid / ".system_generated" / "subagents" / "sub-a.json").write_text(json.dumps({"conversationId": "a1a1a1a1-0000-0000-0000-000000000000"}), encoding="utf-8")
+            (brain2 / too_old_multi_60h_cid / ".system_generated" / "subagents").mkdir(parents=True)
+            (brain2 / too_old_multi_60h_cid / ".system_generated" / "subagents" / "sub-old.json").write_text(json.dumps({"conversationId": "b1b1b1b1-0000-0000-0000-000000000000"}), encoding="utf-8")
+
+            now_ns = int((brain2 / bare_fresh_cid / ".system_generated" / "logs" / "transcript.jsonl").stat().st_mtime_ns)
+            ages_h = {
+                bare_fresh_cid: 0.02, gravity_meta_cid: 0.5, multi_sub_18h_cid: 18, worker_18h_cid: 18,
+                multi_swarm_30h_cid: 30, worker_30h_cid: 30, simple_10h_cid: 10, arch_multi_12h_cid: 12, too_old_multi_60h_cid: 60,
+            }
+            for cid_i, h in ages_h.items():
+                t_ns = now_ns - int(h * 3600 * 1e9)
+                for p in (brain2 / cid_i / ".system_generated" / "logs" / "transcript.jsonl", brain2 / cid_i / ".system_generated" / "swarm" / "members.json", brain2 / cid_i):
+                    if p.exists():
+                        os.utime(p, ns=(t_ns, t_ns))
+
+            g_home2 = tmp_path / "gravity2"
+            plugins_root2 = tmp_path / "plugins2"
+            _write_spi_plugin(plugins_root2, mod_id="metrics", plugin_name="gravity-metrics", script_body=_LIVE_META_SPI_SCRIPT, views=["metrics", "live-meta"], actions=[])
+            (m_home2 / "active_captures.json").write_text(json.dumps({"schema_version": 1, "captures": {}}), encoding="utf-8")
+            (m_home2 / "session_meta.json").write_text(json.dumps({"schema_version": 1, "sessions": {gravity_meta_cid: {"cwd": "/tmp/gravity", "project": "gravity"}}}), encoding="utf-8")
+            ended_12h = datetime.fromtimestamp((now_ns / 1e9) - 11 * 3600, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            publish_signal("session-metrics", "archive-index", "gravity-metrics", {"archived_cids": {arch_multi_12h_cid: {"status": "archived", "ended_at": ended_12h}}}, sample_count=1, window_size=1, gravity_home=g_home2)
+
+            st_prio = api.get_live_session_state(gravity_home=g_home2, brain_dir=brain2, metrics_home=m_home2, workflow_home=g_home2 / "workflow", plugin_roots=[plugins_root2])
+            self.assertEqual([s["conversation_id"] for s in st_prio["sessions"]], [gravity_meta_cid, bare_fresh_cid, multi_sub_18h_cid, multi_swarm_30h_cid])
+            self.assertEqual(st_prio["selected_session"]["conversation_id"], gravity_meta_cid)
+            self.assertTrue(all(s["category"] == "recent" and s["is_live"] for s in st_prio["sessions"]))
+
+
 
 class TestLiveProgressAndGenericSpi(unittest.TestCase):
     def test_build_live_progress_structured_and_default(self) -> None:

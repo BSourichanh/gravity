@@ -5,6 +5,13 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 
 ## [Unreleased]
 
+### Added
+- **[TASK-UX-13] Découverte sessions Live, archives en collision & bascule `full_conversation` (`SPEC-UX-04`) :**
+  - `plugin/dashboard/providers/live_sessions.py` *(nouveau module pur `<= 260 L`)* : extraction de `discover_brain_sessions`, fenêtre `LIVE_GRAVITY_RECENT_WINDOW_S = 48 * 3600` pour les sessions multi-agents non archivées (avec maintien de `LIVE_RECENT_WINDOW_S = 6 * 3600` pour les sessions simples), priorisation des signaux Gravity (`< 6h`) dans `recent_roots`, conservation des archives `recent_archived` en collision sur conversation réutilisée (`archive_only=True`, `session_key = detail_slug`), sélection explicite par `session_key`/`detail_slug` ou `conversation_id`, et `count_hidden_window_children`.
+  - `plugin/dashboard/providers/live_provider.py` *(`<= 650 L`)* : délégation vers `live_sessions.discover_brain_sessions` (wrapper `_discover_brain_sessions` conservé), ajout du paramètre `full_conversation: bool = False` (inclus dans `sig_parts`), résolution `session-detail` via `session_key` en collision (repli `cid`, priorité `cid` sans collision), exposition de `session_key` dans `sessions[]`/`selected_session`, et projection de `hidden_subagents_count`, `windowed` et `full_conversation` sur `selected_session`.
+  - `plugin/dashboard/api.py`, `plugin/mcp/server.py`, `plugin/mcp/tools_schema.py` : propagation et déclaration MCP du paramètre optionnel booléen `full_conversation` sur `gravity_get_live_session`.
+  - Extension des suites `tests/test_live_phases.py`, `tests/test_live_and_metrics_actions.py` et `tests/test_mcp_server.py`.
+
 ### Fixed
 - **[TASK-AUD-06] Parcours `os.walk` mono-passe, `TimeoutExpired`, `installer_core` & `_shared` (`SPEC-AUD-01`) :**
   - `shared/gravity_shared/validator_core.py` (et projection `plugin/_shared/validator_core.py` + `plugin/.shared_manifest.json`) : parcours `os.walk` mono-passe élaguant `SKIP_DIRS` (`.git`, `__pycache__`, `node_modules`, `.venv`, `venv`) sans doublon d'erreur encodage/BOM/LF dans `validate_plugin_tree`/`_scan_text_hygiene`, gestion `(subprocess.TimeoutExpired, OSError)` (`rc=124`/`127`) dans `run_agy_plugin_validate`, et garde symlink/`JSONDecodeError` dans `fix_python_cmd` (`< 800 L`).

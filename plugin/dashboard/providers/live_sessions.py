@@ -1,0 +1,254 @@
+"""Pure Brain session discovery, Gravity multi-agent prioritization, and collision archive helpers."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+import re
+from typing import Any, Callable, Optional, Sequence
+
+from _shared.path_safety import is_symlink_or_junction
+from _shared.transcript_reader import is_worktree_path, parse_iso_ts
+from dashboard.providers import read_json_ro
+from dashboard.providers.live_progress import find_cycle_root_overrides
+
+MAX_ROOT_SESSIONS, LIVE_RECENT_WINDOW_S, LIVE_GRAVITY_RECENT_WINDOW_S = 25, 6 * 3600, 48 * 3600
+_UUID_LIKE_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F-]{12,}$|^[A-Za-z0-9._-]{4,80}$")
+_SUB_TS_KEYS = ("createdAt", "startedAt", "created_at", "started_at")
+_MEM_TS_KEYS = ("created_at", "started_at", "joined_at")
+
+
+def max_item_epoch(item: dict[str, Any], fallback_ts: str = "") -> Optional[float]:
+    """Return latest UNIX epoch found on `ended_at`/`archived_at`/`updated_at` or `fallback_ts`."""
+    epochs = [dt.timestamp() for k in ("ended_at", "archived_at", "updated_at") if (dt := parse_iso_ts(item.get(k))) is not None]
+    return max(epochs) if epochs else (dt_fb.timestamp() if (dt_fb := parse_iso_ts(fallback_ts)) is not None else None)
+
+
+def is_candidate_archived(rcid: str, mtime_ns: int, active_captures: dict[str, Any], archived_map: dict[str, tuple[str, Optional[float]]]) -> bool:
+    """Return True when a brain candidate is archived and not actively captured."""
+    if rcid in active_captures or (hist := archived_map.get(rcid)) is None or hist[0] != "archived":
+        return False
+    return True if hist[1] is None else ((mtime_ns / 1e9) <= (hist[1] + 60.0))
+
+
+def synthetic_archive_root(cid: str, entry: Optional[dict[str, Any]] = None, *, session_key: str = "") -> dict[str, Any]:
+    """Build an `archive_only=True` synthetic session root entry."""
+    meta = entry if isinstance(entry, dict) else {}
+    ep = max_item_epoch(meta)
+    return {
+        "cid": cid, "session_key": session_key or cid, "dir": None, "sg": None,
+        "mtime_ns": int(ep * 1e9) if ep is not None else 0, "archived": True, "archive_only": True, "category": "archived", "rec_meta": meta,
+    }
+
+
+def append_explicit_root(combined: list[dict[str, Any]], item: dict[str, Any]) -> list[dict[str, Any]]:
+    """Append `item` to `combined` when its `session_key` (or `cid`) is not already present."""
+    key = str(item.get("session_key") or item["cid"])
+    if any(str(r.get("session_key") or r["cid"]) == key for r in combined):
+        return combined
+    return [*(combined[: MAX_ROOT_SESSIONS - 1] if len(combined) >= MAX_ROOT_SESSIONS else combined), item]
+
+
+def _default_read_json(path: Path) -> Any:
+    return None if (is_symlink_or_junction(path) or not path.is_file()) else read_json_ro(path)[0]
+
+
+def _iter_sg_files(sg: Path, sub_name: str, pred: Callable[[Path], bool]) -> list[Path]:
+    d = sg / sub_name
+    if is_symlink_or_junction(d) or not d.is_dir():
+        return []
+    try:
+        return sorted((p for p in d.iterdir() if not is_symlink_or_junction(p) and pred(p)), key=lambda p: p.name)
+    except OSError:
+        return []
+
+
+def _read_members_and_subagents(sg: Path, rjson: Callable[[Path], Any]) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    m_file = sg / "swarm" / "members.json"
+    mdata = rjson(m_file) if m_file.is_file() and not is_symlink_or_junction(m_file) else None
+    members_map = {str(k): v for k, v in mdata["members"].items() if isinstance(v, dict)} if isinstance(mdata, dict) and isinstance(mdata.get("members"), dict) else {}
+    sub_map = {scid: sd for sf in _iter_sg_files(sg, "subagents", lambda p: p.suffix == ".json") if isinstance((sd := rjson(sf)), dict) and (scid := str(sd.get("conversationId") or sf.stem).strip())}
+    return members_map, sub_map
+
+
+def _collect_wf_children(sg: Path, cid: str, collect_wf_file_fn: Optional[Callable[[Path, str, bool], dict[str, dict[str, Any]]]]) -> dict[str, dict[str, Any]]:
+    wf_refs: dict[str, dict[str, Any]] = {}
+    if collect_wf_file_fn is None:
+        return wf_refs
+    for sub_name, is_msg, pred in (("tasks", False, lambda p: p.name.lower().startswith("task-") and p.suffix.lower() == ".log"), ("messages", True, lambda p: p.suffix.lower() == ".json" and p.name.lower() != "read.json")):
+        for fp in _iter_sg_files(sg, sub_name, pred):
+            for ref in collect_wf_file_fn(fp, cid, is_msg).values():
+                wf_refs.setdefault(ref["cid"], ref)
+    return wf_refs
+
+
+def _extract_spawn_step(sdata: Optional[dict[str, Any]], wf: Optional[dict[str, Any]]) -> Optional[int]:
+    for src, keys in ((sdata, ("spawnStepIndex", "spawn_step_index", "spawn_step")), (wf, ("spawn_step",))):
+        if isinstance(src, dict):
+            for key in keys:
+                if isinstance((val := src.get(key)), int) and not isinstance(val, bool):
+                    return val
+    return None
+
+
+def count_hidden_window_children(
+    brain_dir: Path, root_cid: str, *, window_start_step: int = 0, window_started_at: str = "", root_first_ts: str = "",
+    read_json_fn: Optional[Callable[[Path], Any]] = None,
+    collect_wf_file_fn: Optional[Callable[[Path, str, bool], dict[str, dict[str, Any]]]] = None,
+    first_ts_fn: Optional[Callable[[str], str]] = None,
+    collect_transcript_wf_fn: Optional[Callable[[Path, str], frozenset[str]]] = None,
+) -> int:
+    """Count direct subagents/workers/workflow children of `root_cid` filtered out by the active window."""
+    if window_start_step <= 0 and not window_started_at:
+        return 0
+    win_dt = parse_iso_ts(window_started_at) if window_started_at else (parse_iso_ts(root_first_ts) if window_start_step > 0 else None)
+    sg = brain_dir / root_cid / ".system_generated"
+    if (window_start_step <= 0 and win_dt is None) or is_symlink_or_junction(sg) or not sg.is_dir():
+        return 0
+    members_map, sub_map = _read_members_and_subagents(sg, read_json_fn or _default_read_json)
+    wf_refs = _collect_wf_children(sg, root_cid, collect_wf_file_fn)
+    tr_cids = sorted(collect_transcript_wf_fn(sg / "logs" / "transcript.jsonl", root_cid)) if collect_transcript_wf_fn else []
+    specs = [
+        *((mcid, m_info, sub_map.get(mcid), wf_refs.get(mcid)) for m_name, m_info in members_map.items() if m_name != "coordinator" and (mcid := str(m_info.get("conversation_id") or "").strip())),
+        *((scid, None, sd, wf_refs.get(scid)) for scid, sd in sub_map.items()),
+        *((wcid, None, None, wref) for wcid, wref in wf_refs.items()),
+        *((tcid, None, None, None) for tcid in tr_cids),
+    ]
+    seen, hidden = {root_cid}, 0
+    for ccid, m_info, sdata, wf_ref in specs:
+        if not ccid or ccid in seen:
+            continue
+        seen.add(ccid)
+        spawn_step = _extract_spawn_step(sdata, wf_ref)
+        if window_start_step > 0 and isinstance(spawn_step, int) and spawn_step < window_start_step:
+            hidden += 1
+            continue
+        if win_dt is not None and not (isinstance(spawn_step, int) and window_start_step > 0 and spawn_step >= window_start_step):
+            dt = next((d for src, keys in ((sdata, _SUB_TS_KEYS), (m_info, _MEM_TS_KEYS)) if isinstance(src, dict) for k in keys if (d := parse_iso_ts(src.get(k))) is not None), None)
+            if dt is None and first_ts_fn and (raw_ts := first_ts_fn(ccid)):
+                dt = parse_iso_ts(raw_ts)
+            if dt is not None and dt < win_dt:
+                hidden += 1
+    return hidden
+
+
+def discover_brain_sessions(
+    brain_root: Path, active_captures: dict[str, Any], session_meta: dict[str, Any], archived_map: dict[str, tuple[str, Optional[float]]], *,
+    recent_archived: Sequence[dict[str, Any]] = (), recorded_by_cid: Optional[dict[str, Any]] = None, explicit_cid: str = "",
+    read_json_fn: Optional[Callable[[Path], Any]] = None,
+    collect_wf_file_fn: Optional[Callable[[Path, str, bool], dict[str, dict[str, Any]]]] = None,
+    collect_transcript_wf_fn: Optional[Callable[[Path, str], frozenset[str]]] = None,
+    first_ts_fn: Optional[Callable[[str], str]] = None, now_s: Optional[float] = None,
+) -> tuple[list[dict[str, Any]], Optional[dict[str, Any]]]:
+    """Discover Brain root sessions, prioritizing Gravity signals (<6h), multi-agents (<=48h), and collision archives."""
+    q_cid, cur_now = explicit_cid.strip().lower(), (float(now_s) if now_s is not None else datetime.now(timezone.utc).timestamp())
+    rjson = read_json_fn or _default_read_json
+    recent_arch_entries = [e for e in recent_archived if isinstance(e, dict) and str(e.get("conversation_id") or "").strip()]
+    recent_arch_cids = {str(e["conversation_id"]).strip() for e in recent_arch_entries}
+    recent_arch_by_cid: dict[str, dict[str, Any]] = {}
+    for e in recent_arch_entries:
+        ecid = str(e["conversation_id"]).strip()
+        if (prev_e := recent_arch_by_cid.get(ecid)) is None or (max_item_epoch(e) or float("-inf")) >= (max_item_epoch(prev_e) or float("-inf")):
+            recent_arch_by_cid[ecid] = e
+
+    child_cids, strong_child_cids, edges, candidates = set(), set(), {}, []
+    if not is_symlink_or_junction(brain_root) and brain_root.is_dir():
+        try:
+            entries = list(brain_root.iterdir())
+        except OSError:
+            entries = []
+        for entry in entries:
+            if is_symlink_or_junction(entry) or not entry.is_dir() or not _UUID_LIKE_RE.match(entry.name):
+                continue
+            cid, sg = entry.name, entry / ".system_generated"
+            if is_symlink_or_junction(sg) or not sg.is_dir():
+                continue
+            tpath, members_file = sg / "logs" / "transcript.jsonl", sg / "swarm" / "members.json"
+            mtime_ns = max((p.stat().st_mtime_ns for p in (tpath, members_file, sg / "swarm" / "board.jsonl", entry) if p.exists()), default=0)
+            age_s = (cur_now - (mtime_ns / 1e9)) if mtime_ns > 0 else float("inf")
+            within_6h, within_48h = mtime_ns > 0 and age_s <= LIVE_RECENT_WINDOW_S, mtime_ns > 0 and age_s <= LIVE_GRAVITY_RECENT_WINDOW_S
+            explicit_hit = bool(q_cid and cid.lower().startswith(q_cid))
+            if not (within_48h or cid in active_captures or cid in recent_arch_cids or explicit_hit):
+                continue
+            members_map, sub_map = _read_members_and_subagents(sg, rjson)
+            has_multi_agent = bool(sub_map) or bool(members_map)
+            if not (within_6h or has_multi_agent or cid in active_captures or cid in recent_arch_cids or explicit_hit):
+                continue
+            strong_ids = {scid for scid in sub_map if scid != cid} | {mcid for m in members_map.values() if (mcid := str(m.get("conversation_id") or "").strip()) not in ("", cid)}
+            node_edges = edges.setdefault(cid, set())
+            child_cids.update(strong_ids); strong_child_cids.update(strong_ids); node_edges.update(strong_ids)
+            wf_ids = _collect_wf_children(sg, cid, collect_wf_file_fn).keys()
+            child_cids.update(wf_ids); node_edges.update(wf_ids)
+            if (has_transcript := (tpath.is_file() and not is_symlink_or_junction(tpath))) and collect_transcript_wf_fn is not None:
+                tr_ids = collect_transcript_wf_fn(tpath, cid)
+                child_cids.update(tr_ids); node_edges.update(tr_ids)
+            if has_transcript or cid in active_captures:
+                candidates.append({"cid": cid, "session_key": cid, "dir": entry, "sg": sg, "mtime_ns": mtime_ns, "has_multi_agent": has_multi_agent})
+
+    if any(c in edges for cs in edges.values() for c in cs):
+        child_cids -= find_cycle_root_overrides(edges, strong_child_cids, first_ts_fn or (lambda _c: ""))
+    roots = sorted([
+        {**it, "archived": is_candidate_archived(it["cid"], int(it["mtime_ns"]), active_captures, archived_map)} for it in candidates
+        if it["cid"] not in child_cids and not (it["cid"] not in active_captures and is_worktree_path((session_meta.get(it["cid"]) or {}).get("cwd")) and not (it["sg"] / "swarm").is_dir() and not (it["sg"] / "subagents").is_dir())
+    ], key=lambda r: (-int(r["mtime_ns"]), r["cid"]))
+
+    candidates_by_cid = {c["cid"]: c for c in candidates}
+    active_roots = [{**r, "category": "active", "archive_only": False, "session_key": r["cid"]} for r in roots if not r["archived"] and r["cid"] in active_captures]
+    recent_roots = sorted(
+        [{**r, "category": "recent", "archive_only": False, "session_key": r["cid"]} for r in roots if not r["archived"] and r["cid"] not in active_captures and r["mtime_ns"] > 0 and ((cur_now - (r["mtime_ns"] / 1e9)) <= LIVE_RECENT_WINDOW_S or (r.get("has_multi_agent") and (cur_now - (r["mtime_ns"] / 1e9)) <= LIVE_GRAVITY_RECENT_WINDOW_S))],
+        key=lambda r: ((0 if (r.get("has_multi_agent") or r["cid"] in session_meta) else 1) if (cur_now - (r["mtime_ns"] / 1e9)) <= LIVE_RECENT_WINDOW_S else 2, -int(r["mtime_ns"]), r["cid"]),
+    )
+    seen_live = {r["cid"] for r in active_roots} | {r["cid"] for r in recent_roots}
+    archived_roots = [{**r, "category": "archived", "archive_only": False, "session_key": r["cid"]} for r in roots if r["archived"] and r["cid"] not in seen_live and (r["cid"] in recent_arch_cids or (r["mtime_ns"] > 0 and (cur_now - (r["mtime_ns"] / 1e9)) <= LIVE_RECENT_WINDOW_S))]
+    seen_arch, seen_keys = {r["cid"] for r in archived_roots}, {str(r["session_key"]) for r in archived_roots}
+    for entry in recent_arch_entries:
+        rcid, slug = str(entry["conversation_id"]).strip(), str(entry.get("detail_slug") or "").strip()
+        if rcid in seen_live:
+            if slug and slug != rcid and slug not in seen_keys:
+                archived_roots.append(synthetic_archive_root(rcid, entry, session_key=slug)); seen_keys.add(slug)
+            continue
+        if rcid in seen_arch:
+            continue
+        if (cand := candidates_by_cid.get(rcid)) is None:
+            archived_roots.append(synthetic_archive_root(rcid, entry)); seen_arch.add(rcid); seen_keys.add(rcid)
+        elif is_candidate_archived(rcid, int(cand["mtime_ns"]), active_captures, archived_map):
+            archived_roots.append({**cand, "archived": True, "archive_only": False, "category": "archived", "session_key": rcid}); seen_arch.add(rcid); seen_keys.add(rcid)
+    archived_roots.sort(key=lambda r: (-max(int(r.get("mtime_ns") or 0), int((max_item_epoch(r.get("rec_meta") or recent_arch_by_cid.get(r["cid"]) or {}) or 0) * 1e9)), str(r.get("session_key") or r["cid"])))
+    combined = (active_roots + recent_roots + archived_roots)[:MAX_ROOT_SESSIONS]
+
+    if not q_cid:
+        return combined, (combined[0] if combined else None)
+    match = (
+        next((r for r in combined if str(r.get("session_key") or r["cid"]).lower() == q_cid), None)
+        or next((r for r in combined if r["cid"].lower() == q_cid), None)
+        or next((r for r in combined if str((r.get("rec_meta") or {}).get("detail_slug") or "").strip().lower() == q_cid), None)
+        or next((r for r in combined if str(r.get("session_key") or r["cid"]).lower().startswith(q_cid) or r["cid"].lower().startswith(q_cid)), None)
+    )
+    if match is not None:
+        return combined, match
+    if (dm := next((c for c in candidates if c["cid"].lower() == q_cid), None) or next((c for c in sorted(candidates, key=lambda it: (-int(it["mtime_ns"]), it["cid"])) if c["cid"].lower().startswith(q_cid)), None)) is not None:
+        is_arch = is_candidate_archived(dm["cid"], int(dm["mtime_ns"]), active_captures, archived_map)
+        enriched = {**dm, "archived": is_arch, "archive_only": False, "category": "archived" if is_arch else ("active" if dm["cid"] in active_captures else "recent")}
+        return append_explicit_root(combined, enriched), enriched
+    if (arch_hit := next((e for e in recent_arch_entries if str(e.get("detail_slug") or "").strip().lower() == q_cid), None)) is not None:
+        rcid, slug = str(arch_hit["conversation_id"]).strip(), str(arch_hit.get("detail_slug") or "").strip()
+        syn = synthetic_archive_root(rcid, arch_hit, session_key=slug if (slug and rcid in seen_live) else rcid)
+        return append_explicit_root(combined, syn), syn
+    if isinstance(recorded_by_cid, dict):
+        rec_hit = next(((str(rcid), rm) for rcid, rm in recorded_by_cid.items() if isinstance(rm, dict) and (str(rcid).lower() == q_cid or str(rm.get("detail_slug") or "").strip().lower() == q_cid)), None)
+        if rec_hit is None:
+            prefs = sorted(((str(rcid), rm) for rcid, rm in recorded_by_cid.items() if isinstance(rm, dict) and str(rcid).lower().startswith(q_cid)), key=lambda kv: (-(max_item_epoch(kv[1]) or float("-inf")), kv[0]))
+            rec_hit = prefs[0] if prefs else None
+        if rec_hit is not None:
+            rcid, rm = rec_hit
+            slug = str(rm.get("detail_slug") or "").strip()
+            syn = synthetic_archive_root(rcid, rm, session_key=slug if (slug and slug.lower() == q_cid and rcid in seen_live) else rcid)
+            return append_explicit_root(combined, syn), syn
+    return combined, None
+
+
+__all__ = [
+    "LIVE_GRAVITY_RECENT_WINDOW_S", "LIVE_RECENT_WINDOW_S", "MAX_ROOT_SESSIONS",
+    "append_explicit_root", "count_hidden_window_children", "discover_brain_sessions",
+    "is_candidate_archived", "max_item_epoch", "synthetic_archive_root",
+]

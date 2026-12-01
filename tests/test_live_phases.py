@@ -405,8 +405,27 @@ else:
             self.assertEqual(st_win["agents"][1]["spawn_step"], 4)
             sel = st_win["selected_session"]
             self.assertEqual((sel["detail_slug"], sel["recorded"], sel["swarm_title"], sel["goal_title"], sel["label"], sel["start_step"]), ("", False, "", "", "New Run", 3))
+            self.assertEqual((sel["session_key"], sel["hidden_subagents_count"], sel["windowed"], sel["full_conversation"]), (cid, 2, True, False))
             self.assertEqual(st_win["summary"]["useful_tokens"], 260)
             self.assertTrue(api.get_live_session_state(session_id=cid, since_signature=st_win["signature"], gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root])["unchanged"])
+
+            # Toggle full_conversation=True exposes all prior swarm/subagent steps and keeps start_step for UI toggle-back
+            st_full = api.get_live_session_state(
+                session_id=cid, since_signature=st_win["signature"], full_conversation=True,
+                gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root],
+            )
+            self.assertTrue(st_full["changed"])
+            self.assertNotEqual(st_full["signature"], st_win["signature"])
+            sel_full = st_full["selected_session"]
+            self.assertEqual((sel_full["full_conversation"], sel_full["windowed"], sel_full["hidden_subagents_count"], sel_full["start_step"]), (True, False, 0, 3))
+            self.assertEqual((sel_full["swarm_title"], sel_full["goal_title"]), ("Old Wave", "Old Goal"))
+            self.assertEqual({a["conversation_id"] for a in st_full["agents"]}, {cid, old_w_cid, old_sub_cid, new_sub_cid})
+            self.assertEqual(st_full["summary"]["useful_tokens"], 2790)
+            self.assertTrue(api.get_live_session_state(session_id=cid, since_signature=st_full["signature"], full_conversation=True, gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root])["unchanged"])
+            st_back = api.get_live_session_state(session_id=cid, since_signature=st_full["signature"], full_conversation=False, gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root])
+            self.assertTrue(st_back["changed"])
+            self.assertEqual([a["conversation_id"] for a in st_back["agents"]], [cid, new_sub_cid])
+            self.assertEqual(st_back["selected_session"]["hidden_subagents_count"], 2)
 
     def test_diagnostic_validation_guard_and_four_phase_ventilation(self) -> None:
         self.assertEqual(live_phases.classify_user_input_phase({"content": "<USER_REQUEST>/gravity-architect \"analyser bug\"</USER_REQUEST>"}), "conception")
