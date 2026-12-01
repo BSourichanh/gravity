@@ -9,9 +9,7 @@ const _recUseful=(r)=>!r?0:(r.input_tokens!=null||r.output_tokens!=null?Math.max
 const _recTot=(r)=>!r?0:(Number(r.total_tokens)||(_recUseful(r)+(Number(r.cache_read_tokens)||0)));
 const _recKey=(r)=>String((r&&(r.detail_slug||r.label||r.conversation_id))||"");
 const _audKey=(a)=>String((a&&(a.audit_id||a.rel_path||a.title))||"");
-const _pick=(...xs)=>{for(const x of xs)if(x!=null)return x;return 0};
-const _d=(c,t,a)=>el("div",c,t,a),_s=(c,t,a)=>el("span",c,t,a);
-const _actBtn=(lbl,act,attrs,cls)=>el("button","btn btn-sm"+(cls?" "+cls:""),lbl,Object.assign({type:"button","data-action":act},attrs||{}));
+const _d=(c,t,a)=>el("div",c,t,a),_s=(c,t,a)=>el("span",c,t,a),_actBtn=_vb;
 const _cli=(a,c,t,ex)=>Object.assign({"data-cli-action":a,"data-cid":c,"data-target":t},ex||{});
 const _updLbl=(dc)=>dc>0?("Mettre à jour (+"+dc+" appels)"):"Mettre à jour";
 const _updAttrs=(cid,tg,lbl,sl)=>{const a=_cli("update",cid,tg);if(lbl)a["data-label"]=lbl;if(sl){a["data-slug"]=sl;a["data-detail-slug"]=sl}return a};
@@ -120,7 +118,7 @@ pr.appendChild(_mkSel("g-cmp-a","Session A",items,_recKey(rA)));pr.appendChild(_
 const rows=[
 ["Tokens totaux",_recTot(rA),_recTot(rB),fmtTokens,0],["Tokens utiles",_recUseful(rA),_recUseful(rB),fmtTokens,0],
 ["Efficacité cache",Number(rA.cache_hit_rate_pct||0),Number(rB.cache_hit_rate_pct||0),fmtPct,1],["Contexte max",Number(rA.max_context_tokens||0),Number(rB.max_context_tokens||0),fmtTokens,0],
-["Appels modèle",Number(rA.llm_calls||0),Number(rB.llm_calls||0),fmtInt,0],["Erreurs",Number(rA.error_steps||0),Number(rB.error_steps||0),fmtInt,0],["Durée",Number(rA.wall_clock_s||0),Number(rB.wall_clock_s||0),fmtDuration,0]
+["Appels modèle",Number(rA.llm_calls||0),Number(rB.llm_calls||0),fmtInt,0],["Erreurs",Number(rA.error_steps||0),Number(rB.error_steps||0),fmtInt,0],["Durée",Number(_pick(rA.active_s,rA.wall_clock_s,rA.lifespan_s))||0,Number(_pick(rB.active_s,rB.wall_clock_s,rB.lifespan_s))||0,fmtDuration,0]
 ].map(([l,va,vb,f,hg])=>{const tr=el("tr"),df=vb-va,dTd=_td("num");tr.appendChild(_td(null,l));tr.appendChild(_nm(f(va)));tr.appendChild(_nm(f(vb)));if(df===0)dTd.appendChild(_s("mono","0"));else{const good=hg?(df>0):(df<0);dTd.appendChild(makeBadge((df>0?"+":"-")+f(Math.abs(df)),good?"ok":"warn"))}tr.appendChild(dTd);return tr});
 panel.appendChild(_makeTable(["Indicateur","A","B","Delta (B - A)"],rows,[1,2,3]));return panel;
 }
@@ -141,9 +139,9 @@ tw.appendChild(renderWorkspaceKindBadge(resolveWorkspaceKind(ag.workspace,ag.wor
 const gBtn=_actBtn("Vue globale","clear-session-agent");gBtn.addEventListener("click",()=>{state.sessionAgentId="__all__";_refreshSessionSlideOver()});head.appendChild(gBtn);pane.appendChild(head);
 const fil=renderFiliationLabel(ag,idMap);if(fil)pane.appendChild(fil);
 pane.appendChild(renderContextGauge(ag.max_context_tokens||0,ag.max_context_tokens||0,{label:"Pic contexte"}));
-const agUse=(Number(ag.input_tokens||0)+Number(ag.output_tokens||0))||Number(ag.useful_tokens||0),dur=_pick(ag.active_s,ag.lifespan_s,ag.duration_s);
+const agUse=(Number(ag.input_tokens||0)+Number(ag.output_tokens||0))||Number(ag.useful_tokens||0),dur=_agDur(ag);
 const cObj=typeof ag.cost_usd==="object"&&ag.cost_usd?ag.cost_usd:null,agCost=cObj?_pick(cObj.total_usd,cObj.total):ag.cost_usd;
-const rows=[["Modèle",resolveAgentModel(ag)||"inconnu"],["Dépôt",String(ag.workspace||"—")],["Catégorie",ag.category?(ROLE_LABELS_FR[String(ag.category).toLowerCase()]||String(ag.category)):"—"],["LLM / Outils",fmtInt(ag.llm_calls||0)+" LLM · Outils : "+fmtInt(resolveAgentToolCalls(ag))],["Tokens utiles / Cache",fmtTokens(agUse)+" · Cache : "+fmtTokens(ag.cache_read_tokens||0)],["Durée",fmtDuration(dur)]];
+const rows=[["Modèle",resolveAgentModel(ag)||"inconnu"],["Dépôt",String(ag.workspace||"—")],["Catégorie",ag.category?(ROLE_LABELS_FR[String(ag.category).toLowerCase()]||String(ag.category)):"—"],["LLM / Outils",fmtInt(ag.llm_calls||0)+" LLM · Outils : "+fmtInt(resolveAgentToolCalls(ag))],["Tokens utiles / Cache",fmtTokens(agUse)+" · Cache : "+fmtTokens(ag.cache_read_tokens||0)],["Durée",fmtDurPair(dur,ag.lifespan_s)]];
 if(anom>0||errS>0)rows.push(["Anomalies / Erreurs","Anomalies : "+fmtInt(anom)+" ("+fmtInt(errS)+" err)"]);
 if(agCost!=null&&Number(agCost)>0)rows.push(["Repère $",fmtUsd(agCost)]);
 if(ag.conversation_id)rows.push(["ID",String(ag.conversation_id)]);
@@ -199,9 +197,9 @@ if(tRows.length){drawer.appendChild(_pt("Outils les plus utilisés"));drawer.app
 const dup=_pick(eff.duplicate_role_spawns&&eff.duplicate_role_spawns.duplicate_agent_count,rec.duplicate_spawns),rw=_pick(eff.rewind_waste&&eff.rewind_waste.rewind_calls,rec.rewind_calls),intr=_pick(eff.interrupted_agents&&eff.interrupted_agents.count,rec.interrupted_agents);
 drawer.appendChild(_kvList([["Erreurs",fmtInt(_pick(summary.total_error_steps,rec.error_steps))+" ("+fmtPct(_pick(summary.error_rate_pct,rec.error_rate_pct))+")"],["Doublons de rôles",fmtInt(dup)],["Rewinds",fmtInt(rw)],["Agents interrompus",fmtInt(intr)],["Compactions contexte",fmtInt(_pick(det.compaction_count,summary.compaction_count,rec.compaction_count))],["Raisonnement (est.)",fmtTokens(_pick(det.thinking_est_tokens,summary.thinking_est_tokens,rec.thinking_est_tokens))],["Pic contexte",fmtTokens(maxCtx)+(maxCtx>CTX_CRIT_TOKENS?" [Critique >200k]":(maxCtx>CTX_WARN_TOKENS?" [Alerte >128k]":""))],["Source détail",(sd&&sd.source)||"history"]]));
 }else{
-const inT=_pick(summary.input_tokens,rec.input_tokens),outT=_pick(summary.output_tokens,rec.output_tokens),caT=_pick(summary.cache_read_tokens,rec.cache_read_tokens),useful=(Number(inT)+Number(outT))||_recUseful(rec);
+const inT=_pick(summary.input_tokens,rec.input_tokens),outT=_pick(summary.output_tokens,rec.output_tokens),caT=_pick(summary.cache_read_tokens,rec.cache_read_tokens),useful=(Number(inT)+Number(outT))||_recUseful(rec),sW=_opt(summary.wall_clock_s,rec.wall_clock_s,summary.lifespan_s,rec.lifespan_s),sA=_opt(summary.active_s,rec.active_s,summary.duration_s,rec.duration_s,sW);
 drawer.appendChild(renderContextGauge(maxCtx,maxCtx,{label:"Pic contexte"}));
-drawer.appendChild(_kvList([["ID",cid||"—"],["Projet",rec.project||det.project||"—"],["Modèle principal",rec.primary_model||"—"],["Tokens utiles",fmtTokens(useful)+" (in "+fmtTokens(inT)+" · out "+fmtTokens(outT)+")"],["Cache lu",fmtTokens(caT)+" ("+fmtPct(_pick(summary.cache_hit_rate_pct,rec.cache_hit_rate_pct))+")"],["Appels / outils",fmtInt(_pick(summary.total_llm_calls,rec.llm_calls))+" / "+fmtInt(_pick(summary.total_tool_calls,rec.tool_calls))],["Durée / Parallélisme",fmtDuration(summary.wall_clock_s||rec.wall_clock_s)+" · "+Number(_pick(summary.parallelism_factor,rec.parallelism_factor,1)).toFixed(1)+"x"],["Latence p95",fmtLatency(_pick(det.latency_p95_ms,summary.latency_p95_ms,rec.latency_p95_ms))]]));
+drawer.appendChild(_kvList([["ID",cid||"—"],["Projet",rec.project||det.project||"—"],["Modèle principal",rec.primary_model||"—"],["Tokens utiles",fmtTokens(useful)+" (in "+fmtTokens(inT)+" · out "+fmtTokens(outT)+")"],["Cache lu",fmtTokens(caT)+" ("+fmtPct(_pick(summary.cache_hit_rate_pct,rec.cache_hit_rate_pct))+")"],["Appels / outils",fmtInt(_pick(summary.total_llm_calls,rec.llm_calls))+" / "+fmtInt(_pick(summary.total_tool_calls,rec.tool_calls))],["Durée / Parallélisme",fmtDurPair(sA,sW)+" · "+Number(_pick(summary.parallelism_factor,rec.parallelism_factor,1)).toFixed(1)+"x"],["Latence p95",fmtLatency(_pick(det.latency_p95_ms,summary.latency_p95_ms,rec.latency_p95_ms))]]));
 if(rec.note)drawer.appendChild(_d("notice","Note : "+rec.note));
 const cO=typeof summary.cost_usd==="object"?summary.cost_usd:{},cV=_pick(cO.total_usd,cO.total,rec.cost_usd),sV=_pick(cO.cache_savings_usd,rec.cache_savings_usd);
 drawer.appendChild(_d("kpi-sub mono","Repère secondaire ($) : "+fmtUsd(cV)+" · économie cache "+fmtUsd(sV)));
@@ -267,7 +265,8 @@ shares.sort((a,b)=>(Number(b[1])||0)-(Number(a[1])||0)).slice(0,3).forEach(([wsN
 card.appendChild(pills);
 const st=_d("agent-stats");st.appendChild(_s("num","Total : "+fmtTokens(_recTot(r))));st.appendChild(_s("num","Utiles : "+fmtTokens(_recUseful(r))));
 st.appendChild(_s("num","Cache : "+fmtPct(r.cache_hit_rate_pct||0)));st.appendChild(_s("num","Ctx : "+fmtTokens(maxCtx)));
-if(Number(r.wall_clock_s||0)>0)st.appendChild(_s("num",fmtDuration(r.wall_clock_s)));
+const rW=_opt(r.wall_clock_s,r.lifespan_s),rD=_opt(r.active_s,r.duration_s,rW);
+if(Number(rD||0)>0||Number(rW||0)>0)st.appendChild(_s("num",fmtDurPair(rD,rW)));
 card.appendChild(st);
 const acts=_d("actions-row"),dc=_liveDeltaCalls(r),lbl=r.label?String(r.label):"",sl=r.detail_slug?String(r.detail_slug):"";
 const uAttrs=_updAttrs(cid,target,lbl,sl);

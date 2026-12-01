@@ -663,6 +663,95 @@ renderArchitectView(archInvBox);
 const invOpts = findAll(archInvBox, (n) => n.tagName === "OPTION" && n.selected);
 assert(invOpts.length === 1 && invOpts[0].value === "/missing-atelier", "invalid atelier selected when !arch.available");
 
+// Active duration primary + secondary discrete mural (>= 5s) + legacy fallback
+assert(fmtDurPair(60, 180) === "1 min (mural 3 min)", "fmtDurPair gap >= 5s");
+assert(fmtDurPair(60, 65) === "1 min (mural 1 min 05 s)", "fmtDurPair boundary 5s");
+assert(fmtDurPair(60, 64) === "1 min", "fmtDurPair hides mural when gap < 5s");
+assert(fmtDurPair(60, null) === "1 min", "fmtDurPair null wall");
+assert(fmtDurPair(null, null) === "—", "fmtDurPair null both");
+assert(fmtDurPair(0, 30) === "0 s (mural 30 s)", "fmtDurPair zero active with wall");
+
+const ganttSpan = { hasTimeline: true, minMs: Date.parse("2026-12-01T10:00:00Z"), spanMs: 300000, maxDur: 300 };
+const ganttAct = renderTimelineBar({ active_s: 45, duration_s: 180, lifespan_s: 180, started_at: "2026-12-01T10:01:00Z", last_ts: "2026-12-01T10:04:00Z" }, ganttSpan);
+assert(ganttAct.getAttribute("title") === "Actif : 45 s · Mural : 3 min", "Gantt tooltip shows active + mural");
+assert(collectText(ganttAct).includes("45 s") && !collectText(ganttAct).includes("3 min"), "Gantt time label shows active_s");
+const ganttBarAct = findAll(ganttAct, (n) => n.className && n.className.includes("gantt-bar"))[0];
+assert(ganttBarAct.style.left === "20.0%" && ganttBarAct.style.width === "60.0%", "Gantt positioning keeps started_at/last_ts span");
+
+const ganttSmallGap = renderTimelineBar({ active_s: 60, lifespan_s: 63 }, { hasTimeline: false, maxDur: 100 });
+assert(ganttSmallGap.getAttribute("title") === "Actif : 1 min", "Gantt tooltip hides mural when gap < 5s");
+const ganttLegacy = renderTimelineBar({ lifespan_s: 120 }, { hasTimeline: false, maxDur: 120 });
+assert(ganttLegacy.getAttribute("title") === "Actif : 2 min" && collectText(ganttLegacy).includes("2 min"), "Gantt legacy fallback to lifespan_s");
+
+const liveActBox = makeNode("div");
+renderLiveView(liveActBox, {
+  available: true,
+  sessions: [{ conversation_id: "cid-act", label: "Active Dur", project: "gravity", category: "active", captured: true }],
+  selected_session: { conversation_id: "cid-act", label: "Active Dur", project: "gravity", workspace_kind: "code", captured: true },
+  summary: { total_agents: 1, llm_calls: 4, tool_calls: 7, active_s: 120, wall_clock_s: 300, duration_s: 300 },
+  agents: [{ id: "ag-1", role: "Builder", status: "done", source: "root", depth: 0, workspace: "gravity", active_s: 40, lifespan_s: 120, duration_s: 120, error_count: 1 }],
+  recent_events: []
+}, { selectedAgentId: "ag-1" });
+const liveActTxt = collectText(liveActBox);
+assert(liveActTxt.includes("2 min") && liveActTxt.includes("mural 5 min"), "Live KPI Durée displays active_s + discrete mural");
+assert(collectText(findAll(liveActBox, (n) => n.id === "g-live-inspector")[0]).includes("40 s (mural 2 min)"), "Live inspector displays active + mural");
+
+const liveNoGapBox = makeNode("div");
+renderLiveView(liveNoGapBox, {
+  available: true,
+  sessions: [{ conversation_id: "cid-leg", label: "Legacy Live", project: "gravity", category: "active" }],
+  selected_session: { conversation_id: "cid-leg", label: "Legacy Live", project: "gravity", workspace_kind: "code" },
+  summary: { total_agents: 1, llm_calls: 2, tool_calls: 3, duration_s: 185 },
+  agents: [{ id: "ag-leg", role: "Legacy", status: "done", source: "root", depth: 0, workspace: "gravity", duration_s: 90 }],
+  recent_events: []
+}, { selectedAgentId: "ag-leg" });
+const liveLegTxt = collectText(liveNoGapBox);
+assert(liveLegTxt.includes("3 min 05 s") && liveLegTxt.includes("1 min 30 s") && !liveLegTxt.includes("mural"), "Live KPI & inspector legacy fallback hides mural");
+
+// Metrics session card, slide-over summary, and agent inspector (active + mural vs legacy)
+state.metricsSub = "sessions";
+state.metricsFilter = "recorded";
+state.sessionTarget = "slug-act";
+state.sessionDetailSub = "summary";
+state.metrics.records = [
+  { conversation_id: "cid-m1", detail_slug: "slug-act", label: "Met Active", project: "gravity", status: "archived", active_s: 90, wall_clock_s: 240, input_tokens: 1000, output_tokens: 500, total_tokens: 1500 },
+  { conversation_id: "cid-m2", detail_slug: "slug-leg", label: "Met Legacy", project: "gravity", status: "archived", wall_clock_s: 240, input_tokens: 1000, output_tokens: 500, total_tokens: 1500 }
+];
+state.sessionDetail = {
+  found: true, slug: "slug-act", conversation_id: "cid-m1", label: "Met Active", record: state.metrics.records[0],
+  detail: { summary: { active_s: 90, wall_clock_s: 240, parallelism_factor: 1.5 }, agents: [{ id: "ma-1", role: "Coord", depth: 0, active_s: 45, lifespan_s: 150, llm_calls: 2, tool_calls: 4 }] }
+};
+const metActBox = makeNode("div");
+renderMetricsUnifiedView(metActBox);
+const metCards = findAll(metActBox, (n) => n.className && n.className.includes("agent-card"));
+assert(collectText(metCards[0]).includes("1 min 30 s (mural 4 min)"), "Metrics session card shows active + mural");
+assert(collectText(metCards[1]).includes("4 min") && !collectText(metCards[1]).includes("mural"), "Metrics legacy session card falls back to wall_clock_s without mural");
+const metSlide = findAll(metActBox, (n) => n.className === "slide-over")[0];
+assert(collectText(metSlide).includes("1 min 30 s (mural 4 min)"), "Metrics slide-over summary shows active + mural");
+
+state.sessionDetailSub = "agents";
+const metAgBox = makeNode("div");
+renderMetricsUnifiedView(metAgBox);
+assert(collectText(findAll(metAgBox, (n) => n.id === "g-session-inspector")[0]).includes("45 s (mural 2 min 30 s)"), "Metrics agent inspector shows active + mural");
+
+state.sessionTarget = "slug-leg";
+state.sessionDetailSub = "summary";
+state.sessionDetail = {
+  found: true, slug: "slug-leg", conversation_id: "cid-m2", label: "Met Legacy", record: state.metrics.records[1],
+  detail: { summary: { wall_clock_s: 240, parallelism_factor: 1.0 }, agents: [{ id: "ma-leg", role: "Leg", depth: 0, lifespan_s: 150, llm_calls: 2, tool_calls: 4 }] }
+};
+const metLegSlideBox = makeNode("div");
+renderMetricsUnifiedView(metLegSlideBox);
+const metLegSlideTxt = collectText(findAll(metLegSlideBox, (n) => n.className === "slide-over")[0]);
+assert(metLegSlideTxt.includes("4 min") && !metLegSlideTxt.includes("mural"), "Metrics legacy slide-over summary falls back to wall_clock_s without mural");
+state.sessionDetailSub = "agents";
+const metLegAgBox = makeNode("div");
+renderMetricsUnifiedView(metLegAgBox);
+const metLegInspTxt = collectText(findAll(metLegAgBox, (n) => n.id === "g-session-inspector")[0]);
+assert(metLegInspTxt.includes("2 min 30 s") && !metLegInspTxt.includes("mural"), "Metrics legacy agent inspector falls back to lifespan_s without mural");
+state.sessionTarget = "";
+state.sessionDetail = null;
+
 console.log(JSON.stringify({ ok: true }));
 """
 
@@ -729,13 +818,16 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertIn("hidden_subagents_count", LIVE_VIEWS_JS)
         self.assertIn("toggle-live-full", LIVE_VIEWS_JS)
         self.assertIn("session_key", LIVE_VIEWS_JS)
+        self.assertIn("fmtDurPair", LIVE_VIEWS_JS)
         self.assertIn("buildAgentHierarchy", CHARTS_JS)
         self.assertIn("renderAgentTree", CHARTS_JS)
         self.assertIn("renderTimelineBar", CHARTS_JS)
+        self.assertIn("fmtDurPair", CHARTS_JS)
         self.assertIn("fmtTimeHms", CHARTS_JS)
         self.assertIn("resolveWorkspaceKind", CHARTS_JS)
         self.assertIn("_kvList", CHARTS_JS)
         self.assertIn("renderMetricsUnifiedView", METRICS_VIEWS_JS)
+        self.assertIn("fmtDurPair", METRICS_VIEWS_JS)
         self.assertNotIn("*1000", METRICS_VIEWS_JS)
         self.assertNotIn("_wsKind", METRICS_VIEWS_JS)
         self.assertIn("_clearMetricsSlideState", METRICS_VIEWS_JS)

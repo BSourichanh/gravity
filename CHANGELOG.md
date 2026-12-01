@@ -6,6 +6,11 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 ## [Unreleased]
 
 ### Added
+- **[TASK-MET-06] UI Durée Active & Mural Secondaire (`SPEC-MET-07`) :**
+  - `plugin/mcp/ui/charts_js.py` : priorisation `active_s -> duration_s -> lifespan_s` dans `_agDur`, ajout du helper compact `fmtDurPair(act, wall)` (mural discret si écart `>= 5s`) et tooltip Gantt `"Actif : X · Mural : Y"` dans `renderTimelineBar` (positionnement `started_at`/`last_ts` conservé).
+  - `plugin/mcp/ui/live_views_js.py` : affichage `fmtDurPair(_agDur(ag), ag.lifespan_s)` dans `_renderLiveInspector`, KPI `"Durée"` priorisant `active_s` avec sous-titre `mural` discret si écart `>= 5s`, et micro-factorisation via les helpers `VIEWS_JS` maintenant le bundle HTML sous `135 000 B`.
+  - `plugin/mcp/ui/metrics_views_js.py` : affichage actif principal + mural secondaire discret via `fmtDurPair` dans `_renderSessionInspector`, `_populateSessionSlideOver` et `_renderSessionCard` (avec repli legacy `wall_clock_s`/`lifespan_s` et comparateur A/B aligné).
+  - Extension de `tests/test_ui_live_and_charts.py` (Gantt actif/mural, inspecteur & KPI Live, inspecteur/slide-over/cartes Metrics, repli legacy sans `active_s`, et budget HTML `<= 135 000 B`).
 - **[TASK-MET-05] Durée active pure Live, union d'intervalles session & projection archive (`SPEC-MET-07`) :**
   - `plugin/dashboard/providers/live_phases.py` *(`<= 255 L`)* : ajout de `is_active_step_gap`, `append_active_interval`, `merge_active_intervals` et `intervals_duration_s` (exportés dans `__all__`), excluant `USER_INPUT` et `SYSTEM_MESSAGE` hors `/task-*` (`Task id "..."` conservé, plafond `MAX_PHASE_STEP_DELTA_S = 120.0` dans `update_root_phase_acc`).
   - `plugin/dashboard/providers/live_provider.py` *(`<= 685 L`)* : accumulation incrémentale de `active_intervals` dans `_new_transcript_acc`/`_apply_transcript_obj` (respectant la fenêtre `start_step`), exposition de `active_s`, `lifespan_s` et `idle_gap_s` par agent (`duration_s = active_s`), et calcul de `summary.duration_s` / `summary.active_s` par union fusionnée des intervalles multi-agents (`<= wall_clock_s`, avec `wall_clock_s` et `sum_agent_active_s`).

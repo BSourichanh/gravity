@@ -12,6 +12,9 @@ const s=Math.round(num);if(s<60)return s+" s";
 const m=Math.floor(s/60),rs=s%60;if(m<60)return m+" min"+(rs?" "+String(rs).padStart(2,"0")+" s":"");
 const h=Math.floor(m/60),rm=m%60;return h+" h"+(rm?" "+String(rm).padStart(2,"0")+" min":"");
 }
+const _opt=(...xs)=>{for(const x of xs)if(x!=null)return x},_pick=(...xs)=>{const v=_opt(...xs);return v!=null?v:0};
+const _wallStr=(a,w)=>{const n=Number(w);return(w!=null&&w!==""&&isFinite(n)&&n-Number(a||0)>=5)?fmtDuration(n):""};
+function fmtDurPair(a,w){const t=fmtDuration(a),m=_wallStr(a,w);return m?t+" (mural "+m+")":t}
 function fmtPct(n){const v=Number(n);return isFinite(v)?v.toFixed(1).replace(".",",")+" %":"0,0 %"}
 function fmtLatency(ms){if(ms===null||ms===undefined||ms==="")return"—";const v=Number(ms);return(!isFinite(v)||v<0)?"—":(v>=1e3?(v/1e3).toFixed(1).replace(".",",")+" s":Math.round(v)+" ms")}
 function fmtRelativeTime(raw,nowMs){
@@ -43,7 +46,7 @@ s=s.replace(/^claude-(sonnet|opus|haiku)-(\d+)[-.](\d+).*$/i,(_,f,a,b)=>(f[0].to
   .replace(/^claude-/i,"Claude ").replace(/-preview$/i,"");
 return s.length>20?s.slice(0,19)+"…":s;
 }
-function resolveAgentToolCalls(ag){return(ag&&typeof ag==="object")?Math.max(0,Number(ag.tool_calls_total!=null?ag.tool_calls_total:ag.tool_calls)||0):0}
+function resolveAgentToolCalls(ag){return(ag&&typeof ag==="object")?Math.max(0,Number(_pick(ag.tool_calls_total,ag.tool_calls))||0):0}
 function renderSourceBadge(s){const k=String(s||"").toLowerCase().trim();if(!k)return null;const m={root:["Racine","src-root"],swarm:["Swarm","src-swarm"],subagent:["Subagent","src-subagent"],workflow:["Workflow","src-workflow"]}[k];return m?makeBadge(m[0],m[1]):makeBadge(String(s),"src-other")}
 function renderFiliationLabel(ag,idMap){
 if(!ag||typeof ag!=="object")return null;
@@ -120,7 +123,7 @@ const btns=el("div","inline-confirm-actions"),ok=el("button","btn btn-sm "+(o.da
 if(typeof o.onConfirm==="function")ok.addEventListener("click",o.onConfirm);if(typeof o.onCancel==="function")no.addEventListener("click",o.onCancel);
 btns.appendChild(ok);btns.appendChild(no);box.appendChild(btns);return box;
 }
-const _agDur=(ag)=>Math.max(0,Number(ag.duration_s!=null?ag.duration_s:(ag.active_s!=null?ag.active_s:ag.lifespan_s))||0);
+const _agDur=(ag)=>ag?Math.max(0,Number(_pick(ag.active_s,ag.duration_s,ag.lifespan_s))||0):0;
 const _pMs=(r)=>{if(!r)return NaN;const t=Date.parse(String(r));return isFinite(t)?t:NaN};
 function buildAgentHierarchy(agents,opts){
 const o=opts||{},list=Array.isArray(agents)?agents.filter(Boolean):[],nodes=[],byId={},idMap={},roots=[];
@@ -153,15 +156,16 @@ if(pOk&&qOk){directMatch.add(n.key);for(let cur=n;cur;cur=cur.parent)keepKeys.ad
 return{hasFilter,directMatch,keepKeys};
 }
 function renderTimelineBar(ag,spanInfo){
-const info=spanInfo||{hasTimeline:false,minMs:NaN,spanMs:0,maxDur:1},err=Number(ag&&(ag.error_steps!=null?ag.error_steps:ag.error_count))||0;
+const info=spanInfo||{hasTimeline:false,minMs:NaN,spanMs:0,maxDur:1},err=Number(ag&&_pick(ag.error_steps,ag.error_count))||0;
 const st=String((ag&&ag.status)||(ag&&ag.clean_termination===false?(err>0?"error":"interrupted"):"done")).toLowerCase(),dur=_agDur(ag||{});
 let l=0,w=6;const s=ag&&ag.startMs!=null?ag.startMs:_pMs(ag&&ag.started_at);
 if(info.hasTimeline&&isFinite(s)){
 let e=ag&&ag.endMs!=null?ag.endMs:_pMs(ag.last_ts||ag.ended_at);if(!isFinite(e)||e<s)e=s+dur*1e3;
 l=Math.max(0,Math.min(95,((s-info.minMs)/info.spanMs)*100));w=Math.max(3,Math.min(100-l,((e-s)/info.spanMs)*100));
 }else w=dur>0?Math.max(5,Math.min(100,Math.round((dur/(info.maxDur||1))*100))):4;
-const wrap=el("div","gantt-mini",null,{title:"Durée : "+fmtDuration(dur)}),tr=el("div","gantt-track"),b=el("div","gantt-bar "+st);
-b.style.left=l.toFixed(1)+"%";b.style.width=w.toFixed(1)+"%";tr.appendChild(b);wrap.appendChild(tr);wrap.appendChild(el("div","gantt-time",fmtDuration(dur)));return wrap;
+const dTxt=fmtDuration(dur),mTxt=_wallStr(dur,ag&&ag.lifespan_s);
+const wrap=el("div","gantt-mini",null,{title:"Actif : "+dTxt+(mTxt?" · Mural : "+mTxt:"")}),tr=el("div","gantt-track"),b=el("div","gantt-bar "+st);
+b.style.left=l.toFixed(1)+"%";b.style.width=w.toFixed(1)+"%";tr.appendChild(b);wrap.appendChild(tr);wrap.appendChild(el("div","gantt-time",dTxt));return wrap;
 }
 function renderAgentTree(agents,opts){
 const o=opts||{},tree=o.tree||buildAgentHierarchy(agents,o),wrap=el("div","tree-wrap");
@@ -171,7 +175,7 @@ if(!flt.keepKeys.size){wrap.appendChild(el("div","empty","Aucun agent ne corresp
 const col=o.collapsedIds||{},isCol=(k)=>(col instanceof Set?col.has(k):Boolean(col[k])),selId=String(o.selectedId||""),selAct=o.selectAction||"select-live-agent",togAct=o.toggleAction||"toggle-live-tree";
 const countDesc=(n)=>n.children.reduce((s,c)=>(flt.keepKeys.has(c.key)?s+1+countDesc(c):s),0);
 const addN=(n,isRoot)=>{
-const ag=n.ag,err=Number(ag.error_count!=null?ag.error_count:(ag.error_steps||0))||0;
+const ag=n.ag,err=Number(_pick(ag.error_count,ag.error_steps))||0;
 const st=String(ag.status||(ag.clean_termination===false?(err>0?"error":"interrupted"):"done")).toLowerCase();
 const isSel=selId===n.key||(ag.id&&selId===String(ag.id))||(ag.conversation_id&&selId===String(ag.conversation_id));
 const visKids=n.children.filter((c)=>flt.keepKeys.has(c.key)),collapsed=visKids.length>0&&isCol(n.key)&&!flt.hasFilter;
