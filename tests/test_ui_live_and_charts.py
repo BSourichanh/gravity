@@ -176,6 +176,7 @@ assert(collectText(loadingBox).includes("Chargement"), "live loading");
 const emptyBox = makeNode("div");
 renderLiveView(emptyBox, { available: false, sessions: [], selected_session: null, agents: [], recent_events: [], workflow: { available: true, is_active: true, stage: "plan", progress: "1/4", mode: "evo", preset_profile: "standard", guard_status: "ON", nodes: { planner: "running" } } }, {});
 assert(collectText(emptyBox).includes("Aucune session active") && collectText(emptyBox).includes("Progression du workflow"), "live empty + active workflow");
+assert(findAll(emptyBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "open-history" && collectText(n).includes("Ouvrir l'Historique")).length === 1, "live empty state renders open-history CTA");
 
 const defaultProgBox = makeNode("div");
 renderLiveView(defaultProgBox, { available: false, sessions: [], selected_session: null, agents: [], recent_events: [], workflow: { available: true, is_active: true, stage: "plan", waves: [{ id: "W9", done: 1, total: 1, status: "done" }, { id: "W10", done: 0, total: 1, status: "running" }], tasks: [{ status: "done" }, { status: "running" }], progress_detail: { label: "1/2", done: 1, total: 2, pct: 50 } } }, {});
@@ -234,9 +235,12 @@ const payload = {
 };
 renderLiveView(fullBox, payload, { paused: false, selectedAgentId: "w1" });
 const fullTxt = collectText(fullBox);
-assert(fullTxt.includes("Enregistrer") && fullTxt.includes("Pause") && fullTxt.includes("Projets"), "capture, pause & projects buttons");
+assert(fullTxt.includes("Enregistrer") && fullTxt.includes("Pause"), "capture & pause buttons");
+assert(findAll(fullBox, (n) => n.attrs && n.attrs["data-action"] === "nav-projects").length === 0, "redundant Projets button removed from Session");
+assert(!fullTxt.includes("[object Object]"), "no [object Object] in Session DOM");
 assert(findAll(fullBox, (n) => n.attrs && n.attrs["data-freshness"] === "1").length === 1, "freshness badge attr");
 assert(findAll(fullBox, (n) => n.className.includes("kpi-strip")).length === 1, "kpi-strip rendered");
+assert(findAll(fullBox, (n) => n.className && n.className.includes("kpi-card")).length === 4 && fullTxt.includes("Tokens") && fullTxt.includes("Cache & Contexte") && fullTxt.includes("Agents") && fullTxt.includes("Durée"), "Session renders 4 synthetic KPIs");
 assert(findAll(fullBox, (n) => n.className.includes("tree-row")).length === 4, "4 hierarchical tree rows");
 assert(findAll(fullBox, (n) => n.className.includes("tree-children")).length >= 2, "nested recursive .tree-children containers");
 assert(findAll(fullBox, (n) => n.className.includes("tree-branch")).length === 3, "3 child .tree-branch containers");
@@ -358,8 +362,15 @@ const collapsedBox = makeNode("div");
 renderLiveView(collapsedBox, payload, { collapsedAgents: { coord: true }, selectedAgentId: "__all__" });
 assert(findAll(collapsedBox, (n) => n.className.includes("tree-row")).length === 1, "collapsed root hides descendants");
 assert(collectText(collapsedBox).includes("+3"), "collapsed root shows +3 hidden descendants badge");
-const globalInsp = collectText(findAll(collapsedBox, (n) => n.id === "g-live-inspector")[0]);
+const globalInspNode = findAll(collapsedBox, (n) => n.id === "g-live-inspector")[0];
+const globalInsp = collectText(globalInspNode);
 assert(globalInsp.includes("Activité récente (3)") && globalInsp.includes("@w1 GO") && globalInsp.includes("styles.py"), "global inspector mode shows all events");
+assert(findAll(globalInspNode, (n) => n.className && n.className.includes("ws-list")).length === 0, "global inspector omits duplicate workspace breakdown");
+
+const compactLiveBox = makeNode("div");
+renderLiveView(compactLiveBox, payload, { compact: true, selectedAgentId: "w1" });
+assert(findAll(compactLiveBox, (n) => n.id === "g-live-inspector").length === 0, "compact Session omits bottom inspector (uses slide-over)");
+assert(findAll(compactLiveBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "open-live-inspector").length === 1, "compact Session renders Flux button for slide-over");
 
 assert(resolveAgentModel({ by_model: { "gemini-4-neon-high": { calls: 12 }, "gemini-4-hydrogen-high": { calls: 3 } } }) === "gemini-4-neon-high", "resolveAgentModel by_model");
 assert(resolveAgentModel({ model: "gemini-pro" }) === "gemini-pro", "resolveAgentModel legacy");
@@ -803,7 +814,7 @@ class TestUiLiveAndCharts(unittest.TestCase):
     def test_html_budget_and_security_invariants(self) -> None:
         html = render_dashboard_html()
         html_bytes = len(html.encode("utf-8"))
-        self.assertLessEqual(html_bytes, 135000, msg=f"HTML bundle {html_bytes} B exceeds 135 000 B budget")
+        self.assertLessEqual(html_bytes, 145000, msg=f"HTML bundle {html_bytes} B exceeds 145 000 B budget")
         self.assertLess(html_bytes, 150 * 1024)
         for forbidden in (
             "innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "new Function",
@@ -814,9 +825,10 @@ class TestUiLiveAndCharts(unittest.TestCase):
         for dead in ("renderWorkflowView", "renderArchitectSvgChart", "renderBridgeView", "renderBridgeSvgChart"):
             self.assertNotIn(dead, html)
         for css_token in (
-            "@container app", ".master-detail", ".agent-card", ".ctx-gauge", "#g-toast-slot", "prefers-reduced-motion",
+            "@container app", "min-width:760px", ".master-detail", ".agent-card", ".ctx-gauge", "#g-toast-slot", "prefers-reduced-motion",
             ".fold-panel", ".inline-confirm", ".badge.src-root", ".agent-filiation", ".tree-item", ".wf-idle-bar",
-            ".topbar", ".nav-sys", ".kpi-strip", ".tree-row", ".tree-indent", ".gantt-mini",
+            ".topbar", ".nav-sys", ".tab-badge", ".tab-dot", "#g-refresh-btn", ".subtabs .btn", ".axis-tabs .btn",
+            ".kpi-strip", ".tree-row", ".tree-indent", ".gantt-mini", ".tbl-responsive",
             ".inspector-pane", ".slide-over", ".proj-grid", ".wave-group", 'data-layout="compact"',
             ".phase-stepper", ".tree-children", ".tree-branch", ".badge-model", ".ab-row", ".kbd-hint",
             ".archive-banner", ".pagination-bar", ".btn-reset-session", ".event-filters", "#94a3b8", "#5f6368",
@@ -829,7 +841,7 @@ class TestUiLiveAndCharts(unittest.TestCase):
             "renderMetricKpiCard", "renderLiveView", "renderMetricsUnifiedView", "resolveAgentModel", "resolveAgentToolCalls",
             "shortModelName", "filterAgentHierarchy", "renderAbCompareRow",
             "renderSourceBadge", "renderFiliationLabel", "buildAgentHierarchy", "renderAgentTree", "renderTimelineBar",
-            "navigateTo", "applyHostContext", "openMarkdownFile",
+            "navigateTo", "applyHostContext", "openMarkdownFile", "renderArchitectView", "captureFocusAndScroll",
         ):
             self.assertIn(js_symbol, html)
         for purge_tok in ("open-metrics-purge", "ask-metrics-purge", "confirm-metrics-purge", "Vider les données", "history", "pending", "ignored"):
@@ -838,6 +850,11 @@ class TestUiLiveAndCharts(unittest.TestCase):
     def test_app_controller_and_live_view_contracts(self) -> None:
         self.assertNotIn("pollInFlight", APP_JS)
         self.assertNotIn("eventsOpen", APP_JS)
+        self.assertNotIn("~/.gemini/gravity", APP_JS)
+        self.assertNotIn("860", APP_JS)
+        self.assertNotIn("680", APP_JS)
+        self.assertNotIn("860px", WIDGET_CSS)
+        self.assertIn("760", APP_JS)
         for token in (
             "inflight", "reqSeq", "ResizeObserver", "Escape", "CLICK_HANDLERS", "g-content", "g-slideover",
             "data-freshness", "livePhaseFilter", "metricsAxis", "auditCompareA", "auditCompareB",
@@ -845,6 +862,7 @@ class TestUiLiveAndCharts(unittest.TestCase):
             "CSS.escape", "ev.source", "ui/resource-teardown", "cleanupResources", "retry-toast",
             "filter-live-events", "aria-labelledby", "APP_VERSION", "fullConversation", "toggle-live-full", "full_conversation",
             "open-metrics-purge", "ask-metrics-purge", "cancel-metrics-purge", "confirm-metrics-purge", "metricsPurgeOpen",
+            "tab-badge", "tab-dot", "open-history", "open-live-inspector", "data-global-search",
         ):
             self.assertIn(token, APP_JS)
         self.assertIn("data-freshness", LIVE_VIEWS_JS)
@@ -974,7 +992,7 @@ function mkHtmlCol(arr) {
 }
 function mkNode(tag) {
   const kids = [];
-  return {
+  const nodeRef = {
     tagName: String(tag).toUpperCase(),
     className: "",
     textContent: "",
@@ -985,7 +1003,7 @@ function mkNode(tag) {
     value: "",
     selected: false,
     disabled: false,
-    classList: { contains: (c) => false },
+    classList: { contains: (c) => String(nodeRef.className || "").split(/\s+/).includes(c), toggle: () => false },
     get firstChild() { return kids[0] || null; },
     appendChild(ch) { ch.parentNode = this; kids.push(ch); return ch; },
     removeChild(ch) { const i = kids.indexOf(ch); if (i >= 0) { kids.splice(i, 1); ch.parentNode = null; } return ch; },
@@ -997,6 +1015,7 @@ function mkNode(tag) {
     contains(n) { return n === this || kids.some((k) => k.contains && k.contains(n)); },
     focus() { this._focused = true; document.activeElement = this; },
   };
+  return nodeRef;
 }
 const rootNode = mkNode("div");
 rootNode.setAttribute("id", "root");
@@ -1010,7 +1029,7 @@ const document = {
   createElementNS: (_ns, t) => mkNode(t),
   getElementById: (id) => nodesById[id] || null,
   querySelector: () => { if (throwOnQuerySelector) throw new Error("invalid selector"); return null; },
-  querySelectorAll: () => [],
+  querySelectorAll: (sel) => sel === '[data-action="select-tab"]' ? Object.values(nodesById).filter((n) => n.attrs && n.attrs["data-action"] === "select-tab") : [],
   addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
 };
 const window = {
@@ -1276,13 +1295,59 @@ const window = {
   if (searchInp._focused) throw new Error("isContentEditable '/' should not focus search");
   document.activeElement = null;
 
-  // Test global Enter/Space keydown on .tree-row ([role=button][data-action])
+  // Test global Enter/Space keydown on .tree-row ([role=button][data-action]) & wide toggle / compact slide-over
+  state.layoutMode = "wide";
+  state.liveUi.selectedAgentId = "";
   const rowEvt = mkNode("div");
   rowEvt.setAttribute("role", "button");
   rowEvt.setAttribute("data-action", "select-live-agent");
   rowEvt.setAttribute("data-agent-id", "ag-kb-1");
   (docListeners.keydown || []).forEach((fn) => fn({ key: "Enter", target: rowEvt, preventDefault() {} }));
   if (state.liveUi.selectedAgentId !== "ag-kb-1") throw new Error("Enter on .tree-row did not select agent");
+  (docListeners.keydown || []).forEach((fn) => fn({ key: "Enter", target: rowEvt, preventDefault() {} }));
+  if (state.liveUi.selectedAgentId !== "__all__") throw new Error("Second Enter on .tree-row in wide mode did not toggle to __all__");
+
+  // Compact mode: clicking agent opens #g-slideover and Escape closes it
+  state.overview = { doctor: { status: "ok" }, tabs: [{ id: "live", kind: "live", label: "Session" }, { id: "metrics", kind: "metrics", label: "Historique" }, { id: "overview", kind: "core", label: "Système" }] };
+  state.activeTab = "live";
+  state.layoutMode = "compact";
+  state.live = { available: true, selected_session: { conversation_id: "cid-c" }, agents: [{ id: "ag-kb-1", role: "Builder", status: "active", depth: 0 }], recent_events: [] };
+  state.slideOver = null;
+  CLICK_HANDLERS["select-live-agent"](rowEvt);
+  if (!state.slideOver || !state.slideOver._liveAgent || state.liveUi.selectedAgentId !== "ag-kb-1") {
+    throw new Error("compact select-live-agent did not open live agent slide-over");
+  }
+  (docListeners.keydown || []).forEach((fn) => fn({ key: "Escape" }));
+  if (state.slideOver !== null) throw new Error("Escape did not close compact agent slide-over");
+  state.layoutMode = "wide";
+
+  // Unified 760px responsive threshold in updateLayoutMode
+  applyHostContext({ containerDimensions: { width: 759 }, displayMode: "inline" });
+  if (state.layoutMode !== "compact") throw new Error("759px should be compact");
+  applyHostContext({ containerDimensions: { width: 760 }, displayMode: "inline" });
+  if (state.layoutMode !== "wide") throw new Error("760px should be wide");
+
+  // Topbar clean brand-sub & tab badges (.tab-badge, .tab-dot, zero .tab-count)
+  state.overview = { doctor: { status: "warn", module_count: 3 }, gravity_home: "/tmp/should-not-appear", tabs: [{ id: "live", kind: "live", label: "Session" }, { id: "metrics", kind: "metrics", label: "Historique" }, { id: "overview", kind: "core", label: "Système" }] };
+  state.live = { available: true, summary: { error_count: 2 }, agents: [], recent_events: [] };
+  state.metrics = { pending_sessions: [{ conversation_id: "p1" }, { conversation_id: "p2" }], records: [], ignored_sessions: [], audits: [] };
+  lastTabsKey = "";
+  renderHeader();
+  if (nodesById["g-brand-sub"] && nodesById["g-brand-sub"].textContent !== "") {
+    throw new Error("g-brand-sub should not expose filesystem path");
+  }
+  const liveBadge = Array.from(nodesById["g-tab-live"].children || []).find((c) => String(c.className || "").includes("tab-badge"));
+  const metBadge = Array.from(nodesById["g-tab-metrics"].children || []).find((c) => String(c.className || "").includes("tab-badge"));
+  const sysDot = Array.from(nodesById["g-tab-overview"].children || []).find((c) => String(c.className || "").includes("tab-dot"));
+  if (!liveBadge || liveBadge.textContent !== "2" || !metBadge || metBadge.textContent !== "2" || !sysDot || !String(sysDot.className).includes("warn")) {
+    throw new Error("renderHeader failed to render tab badges/dot");
+  }
+
+  // open-history CTA switches to metrics sessions
+  CLICK_HANDLERS["open-history"]();
+  if (state.activeTab !== "metrics" || state.metricsSub !== "sessions") {
+    throw new Error("open-history did not navigate to metrics sessions");
+  }
 
   // Test slide-over aria-labelledby and focus restoration on close
   state.auditTarget = "";

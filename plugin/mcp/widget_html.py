@@ -494,9 +494,66 @@ def _collect_declared_ids(tokens: list[tuple[str, str]]) -> set[str]:
     return declared
 
 
+_KEEP_LITERALS = frozenset({
+    '"use strict"', '"open-metrics-purge"', '"ask-metrics-purge"',
+    '"confirm-metrics-purge"', '"Vider les données"', '"history"', '"pending"', '"ignored"',
+})
+
+
+def _hoist_string_literals(
+    tokens: list[tuple[str, str]],
+    pre_len: int,
+    used_names: set[str],
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Hoist repeated JS string expressions into short IIFE-scoped constants."""
+    counts: collections.Counter[str] = collections.Counter()
+    m = len(tokens)
+    hoist_idx: set[int] = set()
+    for idx in range(pre_len, m):
+        k, v = tokens[idx]
+        if k != "STR" or v.startswith("`") or v in _KEEP_LITERALS:
+            continue
+        prev = tokens[idx - 1] if idx > 0 else None
+        nxt = tokens[idx + 1] if idx + 1 < m else None
+        if nxt == ("PUNC", ":") or prev == ("ID", "case"):
+            continue
+        if len(v.encode("utf-8")) < 5:
+            continue
+        counts[v] += 1
+        hoist_idx.add(idx)
+
+    worth = [
+        (lit, n)
+        for lit, n in counts.items()
+        if (len(lit.encode("utf-8")) - 2) * n > len(lit.encode("utf-8")) + 8
+    ]
+    worth.sort(key=lambda x: (len(x[0].encode("utf-8")) - 2) * x[1], reverse=True)
+    pool = [
+        c1 + c2
+        for c1 in _ID_POOL_CHARS
+        for c2 in _ID_POOL_CHARS
+        if (c1 + c2) not in used_names
+    ]
+    str_map = {lit: var for (lit, _), var in zip(worth, pool)}
+    if not str_map:
+        return [], tokens
+    decl: list[tuple[str, str]] = [("ID", "const")]
+    for i, (lit, var) in enumerate(str_map.items()):
+        if i:
+            decl.append(("PUNC", ","))
+        decl.extend([("ID", var), ("PUNC", "="), ("STR", lit)])
+    decl.append(("PUNC", ";"))
+    rewritten = [
+        ("HID", str_map[v]) if (idx in hoist_idx and v in str_map) else (k, v)
+        for idx, (k, v) in enumerate(tokens)
+    ]
+    return decl, rewritten
+
+
 def _minify_js(preamble: str, body: str, keep_symbols: frozenset[str]) -> str:
     """Minify JS via token stream + bijective alpha-renaming inside the IIFE."""
-    tokens = _tokenize_js(preamble) + _rewrite_dom_calls(_tokenize_js(body))
+    pre_tokens = _tokenize_js(preamble)
+    tokens = pre_tokens + _rewrite_dom_calls(_tokenize_js(body))
     forbidden = set(_JS_KEYWORDS) | set(_JS_GLOBALS) | set(keep_symbols)
     all_ids = {t[1] for t in tokens if t[0] == "ID"}
     m = len(tokens)
@@ -549,13 +606,22 @@ def _minify_js(preamble: str, body: str, keep_symbols: frozenset[str]) -> str:
     cands.sort(key=lambda x: (len(x) - 1) * counts[x], reverse=True)
     mapping = {old: new for old, new in zip(cands, pool)}
 
+    used_names = used_fixed | set(mapping.values()) | set(mapping.keys())
+    str_decl, hoisted_tokens = _hoist_string_literals(tokens, len(pre_tokens), used_names)
+    final_tokens = hoisted_tokens[:len(pre_tokens)] + str_decl + hoisted_tokens[len(pre_tokens):]
+    fm = len(final_tokens)
+    pre_off = len(pre_tokens)
+
     out: list[str] = []
     prev_emitted: tuple[str, str] | None = None
-    for idx, (k, v) in enumerate(tokens):
-        if k == "PUNC" and v == ";" and idx + 1 < m and tokens[idx + 1] == ("PUNC", "}"):
+    for idx, (k, v) in enumerate(final_tokens):
+        if k == "PUNC" and v == ";" and idx + 1 < fm and final_tokens[idx + 1] == ("PUNC", "}"):
             continue
-        if k == "ID" and idx not in prop_or_key and v in mapping:
+        orig_idx = idx if idx < pre_off else (idx - len(str_decl) if idx >= pre_off + len(str_decl) else -1)
+        if k == "ID" and orig_idx >= 0 and orig_idx not in prop_or_key and v in mapping:
             v = mapping[v]
+        elif k == "HID":
+            k = "ID"
         if prev_emitted is not None:
             c1 = prev_emitted[1][-1]
             c2 = v[0]
@@ -582,7 +648,7 @@ def _shorten_css_vars(css_text: str, js_text: str) -> tuple[str, str]:
 
 
 def render_dashboard_html() -> str:
-    """Return the self-contained SEP-1865 HTML5 dashboard document (<= 135 000 B)."""
+    """Return the self-contained SEP-1865 HTML5 dashboard document (<= 145 000 B)."""
     css_raw = str(getattr(ui_pkg, "WIDGET_CSS", "") or "").strip()
     css_text = _minify_css(css_raw)
     js_fragments = [

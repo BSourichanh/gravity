@@ -5,7 +5,7 @@ from __future__ import annotations
 APP_JS = r"""
 const PROTOCOL_VERSION="2026-01-26",LIVE_POLL_MS=2000,RPC_TIMEOUT_MS=15000;
 const state={hostCaps:{},hostCtx:{},layoutMode:"wide",overview:null,live:null,metrics:null,architect:null,moduleCache:{},moduleLoading:{},activeTab:"live",selectedWs:"",selectedAtelier:"",livePhaseFilter:"",liveSearchQ:"",liveUi:{paused:false,selectedSessionId:"",selectedAgentId:"",collapsedAgents:{},breakdownOpen:false,eventFilter:"",actionInFlight:false,lastUpdatedAt:"",fullConversation:false},metricsProject:"",metricsQ:"",metricsLimit:100,metricsAxis:"agent",metricsSub:"overview",metricsFilter:"recorded",metricsSort:"date",metricsActionInFlight:false,metricsPurgeOpen:false,metricsPurgeScope:"",compareOpen:false,compareA:"",compareB:"",auditCompareA:"",auditCompareB:"",architectSub:"projects",sessionTarget:"",sessionDetail:null,sessionDetailLoading:false,sessionDetailSub:"summary",sessionEditOpen:false,sessionDeleteConfirm:false,pendingDeleteTarget:"",auditTarget:"",auditData:null,auditLoading:false,slideOver:null,toast:null,loading:true,hasToolResult:false,inflight:{},reqSeq:{}};
-let rpcId=1,fallbackTimer=null,livePollTimer=null,freshnessTimer=null,metricsSearchTimer=null,toastTimer=null,lastTabsKey="",resizeObs=null,colorMedia=null,colorMediaHandler=null,slideOverOpener=null,busyCount=0;
+let rpcId=1,fallbackTimer=null,livePollTimer=null,freshnessTimer=null,metricsSearchTimer=null,globalSearchTimer=null,toastTimer=null,lastTabsKey="",resizeObs=null,colorMedia=null,colorMediaHandler=null,slideOverOpener=null,busyCount=0;
 const pendingRpc=new Map(),byId=(id)=>document.getElementById(id),attr=(n,k)=>(n&&n.getAttribute&&n.getAttribute(k))||"";
 const escCss=(v)=>(typeof CSS!=="undefined"&&typeof CSS.escape==="function")?CSS.escape(String(v)):String(v).replace(/["\\]/g,"\\$&");
 const postToHost=(p)=>window.parent.postMessage(p,"*"),sendNotification=(m,p)=>postToHost({jsonrpc:"2.0",method:m,params:p||{}});
@@ -18,9 +18,9 @@ postToHost({jsonrpc:"2.0",id,method:m,params:p||{}});
 const callServerTool=(name,args)=>sendRequest("tools/call",{name,arguments:args||{}});
 
 function cleanupResources(){
-[fallbackTimer,metricsSearchTimer,toastTimer].forEach((t)=>{if(t)clearTimeout(t)});
+[fallbackTimer,metricsSearchTimer,globalSearchTimer,toastTimer].forEach((t)=>{if(t)clearTimeout(t)});
 [livePollTimer,freshnessTimer].forEach((t)=>{if(t)clearInterval(t)});
-fallbackTimer=null;livePollTimer=null;freshnessTimer=null;metricsSearchTimer=null;toastTimer=null;
+fallbackTimer=null;livePollTimer=null;freshnessTimer=null;metricsSearchTimer=null;globalSearchTimer=null;toastTimer=null;
 pendingRpc.forEach((e)=>{if(e&&e.timer)clearTimeout(e.timer);if(e&&typeof e.reject==="function")e.reject(new Error("Ressource démontée"))});
 pendingRpc.clear();
 if(resizeObs&&typeof resizeObs.disconnect==="function"){resizeObs.disconnect();resizeObs=null}
@@ -33,11 +33,18 @@ if(rb){rb.disabled=busy;rb.setAttribute("aria-busy",busy?"true":"false");rb.text
 if(main)main.setAttribute("aria-busy",busy?"true":"false");
 [["g-live-session","live"],["g-metrics-project","metrics"],["g-arch-ws","architect"]].forEach(([id,ch])=>{const n=byId(id);if(n)n.setAttribute("aria-busy",state.inflight[ch]?"true":"false")});
 }
+function syncNavOverflow(){
+const nb=byId("g-tablist"),nm=byId("g-nav-main");
+if(!nb||!nm||!nb.classList||typeof nb.classList.toggle!=="function")return;
+nb.classList.toggle("overflow",(nm.scrollWidth||0)>(nm.clientWidth||0)+2&&((nm.scrollLeft||0)+(nm.clientWidth||0)<(nm.scrollWidth||0)-2));
+}
 function updateLayoutMode(){
-const ctx=state.hostCtx||{},dm=String(ctx.displayMode||"").toLowerCase(),root=byId("root");
+const prev=state.layoutMode,ctx=state.hostCtx||{},dm=String(ctx.displayMode||"").toLowerCase(),root=byId("root");
 const w=(ctx.containerDimensions&&Number(ctx.containerDimensions.width))||(root&&root.clientWidth)||window.innerWidth||0;
-const mode=(w>=860&&!dm.includes("compact"))?"wide":(((w>0&&w<680)||dm.includes("aux")||dm==="compact")?"compact":"wide");
+const mode=((w>0&&w<760)||dm.includes("aux")||dm.includes("compact"))?"compact":"wide";
 state.layoutMode=mode;document.documentElement.dataset.layout=mode;if(root)root.dataset.layout=mode;
+syncNavOverflow();
+if(prev==="compact"&&mode==="wide"&&state.slideOver&&state.slideOver._liveAgent){state.slideOver=null;renderSlideOver()}
 }
 function captureFocusAndScroll(){
 const act=document.activeElement,sc={},insp=byId("g-live-inspector"),evBox=insp&&insp.querySelector?insp.querySelector(".inspector-events"):null;
@@ -152,9 +159,9 @@ if(sc&&sc.changed!==false&&!sc.unchanged)onSc(sc);
 }
 const _sig=(s,o)=>(s&&o&&o.signature)||"";
 const loadOverview=(s)=>loadChannelState("overview","gravity_get_overview",{since_signature:_sig(s,state.overview)},s,"Erreur Système",(sc)=>{state.overview=sc;render()});
-const loadMetricsState=(s,co)=>loadChannelState("metrics","gravity_get_metrics_state",{project:state.metricsProject||"",q:state.metricsQ||"",limit:state.metricsLimit||100,since_signature:_sig(s,state.metrics)},s,"Erreur Historique",(sc)=>{state.metrics=sc;if(getActiveTabObj().kind==="metrics"){if(co&&byId("g-metrics-content"))renderMetricsBodyOrFull();else renderActiveView()}});
-const loadLiveSession=(s)=>loadChannelState("live","gravity_get_live_session",{session_id:state.liveUi.selectedSessionId||"",ws:state.selectedWs||"",since_signature:_sig(s,state.live),include_events:true,full_conversation:Boolean(state.liveUi.fullConversation)},s,"Erreur Session",(sc)=>{state.live=sc;state.liveUi.lastUpdatedAt=new Date().toISOString();if(getActiveTabObj().kind==="live")renderActiveView(Boolean(s))});
-const loadArchitectState=(s)=>loadChannelState("architect","gravity_get_architect_state",{atelier:state.selectedAtelier||"",ws:state.selectedWs||"",since_signature:_sig(s,state.architect)},s,"Erreur Projets",(sc)=>{state.architect=sc;if(getActiveTabObj().kind==="architect")renderActiveView()});
+const loadMetricsState=(s,co)=>loadChannelState("metrics","gravity_get_metrics_state",{project:state.metricsProject||"",q:state.metricsQ||"",limit:state.metricsLimit||100,since_signature:_sig(s,state.metrics)},s,"Erreur Historique",(sc)=>{state.metrics=sc;renderHeader();if(getActiveTabObj().kind==="metrics"){if(co&&byId("g-metrics-content"))renderMetricsBodyOrFull();else renderActiveView()}});
+const loadLiveSession=(s)=>loadChannelState("live","gravity_get_live_session",{session_id:state.liveUi.selectedSessionId||"",ws:state.selectedWs||"",since_signature:_sig(s,state.live),include_events:true,full_conversation:Boolean(state.liveUi.fullConversation)},s,"Erreur Session",(sc)=>{state.live=sc;state.liveUi.lastUpdatedAt=new Date().toISOString();renderHeader();if(getActiveTabObj().kind==="live"){renderActiveView(Boolean(s));if(state.slideOver&&state.slideOver._liveAgent)openLiveInspectorSlideOver()}});
+const loadArchitectState=(s)=>loadChannelState("architect","gravity_get_architect_state",{atelier:state.selectedAtelier||"",ws:state.selectedWs||"",since_signature:_sig(s,state.architect)},s,"Erreur Projets",(sc)=>{state.architect=sc;renderHeader();if(getActiveTabObj().kind==="architect")renderActiveView()});
 function loadModuleInfo(mid,force){
 if(!mid||(state.moduleCache[mid]&&!force))return;const ch="mod:"+mid;
 return runChannel(ch,false,async(seq)=>{
@@ -236,10 +243,11 @@ ensureActiveTabLoaded(Boolean(patch&&(patch.metricsProject!==undefined||patch.se
 function ensureShell(root){
 if(byId("g-content"))return;clearNode(root);
 const hd=el("header","shell-head",null,{id:"g-shell-head"}),tb=el("div","topbar"),br=el("div","brand");
-br.appendChild(el("span","brand-dot ok",null,{id:"g-brand-dot"}));br.appendChild(el("span","brand-title","Gravity"));br.appendChild(el("span","brand-sub mono","Initialisation...",{id:"g-brand-sub"}));
+br.appendChild(el("span","brand-dot ok",null,{id:"g-brand-dot"}));br.appendChild(el("span","brand-title","Gravity"));br.appendChild(el("span","brand-sub","Initialisation...",{id:"g-brand-sub"}));
 tb.appendChild(br);
-const navBox=el("div","nav-box",null,{id:"g-tablist",role:"tablist","aria-label":"Navigation Gravity"});
-navBox.appendChild(el("nav","tabs nav-main",null,{id:"g-nav-main"}));
+const navBox=el("div","nav-box",null,{id:"g-tablist",role:"tablist","aria-label":"Navigation Gravity"}),nm=el("nav","tabs nav-main",null,{id:"g-nav-main"});
+nm.addEventListener("scroll",syncNavOverflow,{passive:true});
+navBox.appendChild(nm);
 tb.appendChild(navBox);tb.appendChild(el("div","nav-sys",null,{id:"g-nav-sys"}));
 hd.appendChild(tb);root.appendChild(hd);
 root.appendChild(el("div",null,null,{id:"g-toast-slot",role:"status","aria-live":"polite","aria-atomic":"true"}));
@@ -250,27 +258,35 @@ if(typeof ResizeObserver==="function")try{if(resizeObs)resizeObs.disconnect();re
 function renderHeader(){
 const ov=state.overview,doc=(ov&&ov.doctor)||{},tabs=(ov&&ov.tabs)||[{id:"live",kind:"live",label:"Session"}];
 const dot=byId("g-brand-dot");if(dot)dot.className="brand-dot "+String(doc.status||"ok");
-const sub=byId("g-brand-sub");if(sub)sub.textContent=ov?((ov.gravity_home||"~/.gemini/gravity")+" · "+(doc.module_count||0)+" mod."):"Initialisation...";
+const sub=byId("g-brand-sub");if(sub)sub.textContent=ov?"":"Initialisation...";
 const nb=byId("g-tablist"),nm=byId("g-nav-main"),ns=byId("g-nav-sys");if(!nm||!ns)return;
 const tk=tabs.map((t)=>t.id+":"+(t.label||"")).join("|");
 if(tk!==lastTabsKey){
 lastTabsKey=tk;clearNode(nm);clearNode(ns);
 if(nb){const oldSys=byId("g-tab-overview");if(oldSys&&oldSys.parentNode===nb)nb.removeChild(oldSys)}
 let sys=null;
+const mkTab=(t,cls)=>{const b=el("button",cls,null,{id:"g-tab-"+t.id,type:"button",role:"tab","aria-selected":"false","aria-controls":"g-content",tabindex:"-1","data-action":"select-tab","data-tab":t.id,"data-tab-kind":t.kind||""});b.appendChild(el("span",null,t.label||t.id));return b};
 tabs.forEach((t)=>{
 if(t.id==="overview"||t.kind==="core"){sys=t;return}
-nm.appendChild(el("button","tab-btn",t.label||t.id,{id:"g-tab-"+t.id,type:"button",role:"tab","aria-selected":"false","aria-controls":"g-content",tabindex:"-1","data-action":"select-tab","data-tab":t.id}));
+nm.appendChild(mkTab(t,"tab-btn"));
 });
-if(sys)(nb||ns).appendChild(el("button","tab-btn tab-sys",sys.label||"Système",{id:"g-tab-"+sys.id,type:"button",role:"tab","aria-selected":"false","aria-controls":"g-content",tabindex:"-1","data-action":"select-tab","data-tab":sys.id}));
+if(sys)(nb||ns).appendChild(mkTab(Object.assign({},sys,{label:sys.label||"Système"}),"tab-btn tab-sys"));
 ns.appendChild(el("button","btn btn-sm","Rafraîchir",{id:"g-refresh-btn",type:"button","data-action":"refresh"}));
 }
+const lv=state.live,lErr=(lv&&lv.available&&lv.summary)?(Number(lv.summary.error_count)||Number(lv.summary.error_agents)||0):0;
+const pCnt=(state.metrics&&Array.isArray(state.metrics.pending_sessions))?state.metrics.pending_sessions.length:0;
+const docSt=String(doc.status||"ok").toLowerCase(),sysTone=(docSt==="error"||Number(doc.invalid_count||0)>0)?"error":(docSt==="warn"?"warn":"ok");
 document.querySelectorAll('[data-action="select-tab"]').forEach((b)=>{
-const a=attr(b,"data-tab")===state.activeTab;
+const tid=attr(b,"data-tab"),tkind=attr(b,"data-tab-kind"),a=tid===state.activeTab;
 b.setAttribute("aria-selected",a?"true":"false");b.setAttribute("tabindex",a?"0":"-1");
-b.className="tab-btn"+(b.classList&&b.classList.contains("tab-sys")?" tab-sys":"")+(a?" active":"");
+b.className="tab-btn"+(String(b.className||"").includes("tab-sys")?" tab-sys":"")+(a?" active":"");
+Array.from(b.children||[]).forEach((c)=>{if(attr(c,"data-tab-ind")==="1"&&b.removeChild)b.removeChild(c)});
+if(tkind==="live"&&lErr>0)b.appendChild(el("span","tab-badge error",lErr>99?"99+":String(lErr),{"data-tab-ind":"1","aria-label":lErr+" erreur(s)"}));
+else if(tkind==="metrics"&&pCnt>0)b.appendChild(el("span","tab-badge warn",pCnt>99?"99+":String(pCnt),{"data-tab-ind":"1","aria-label":pCnt+" à enregistrer"}));
+else if(tid==="overview"||tkind==="core")b.appendChild(el("span","tab-dot "+sysTone,null,{"data-tab-ind":"1","aria-hidden":"true"}));
 });
 const main=byId("g-content");if(main)main.setAttribute("aria-labelledby","g-tab-"+state.activeTab);
-syncBusyUi();
+syncBusyUi();syncNavOverflow();
 }
 const _getFocusables=(root)=>{
 if(!root||!root.querySelectorAll)return[];
@@ -292,14 +308,29 @@ h.appendChild(el("button","btn btn-sm","Fermer",{type:"button","data-action":"cl
 p.appendChild(h);if(typeof state.slideOver.render==="function")state.slideOver.render(p);bd.appendChild(p);slot.appendChild(bd);
 if(!wasOpen){const fcs=_getFocusables(p);_focus(fcs[0]||p)}
 }
+function openLiveInspectorSlideOver(){
+if(typeof _renderLiveInspector!=="function"||!state.live)return;
+const slot=byId("g-slideover"),wasOpen=Boolean(slot&&slot.firstChild),snap=wasOpen?captureFocusAndScroll():null;
+const lv=state.live,sel=lv.selected_session||{},agents=Array.isArray(lv.agents)?lv.agents:[];
+const treeObj=buildAgentHierarchy(agents,{sessionStartedAt:sel.session_started_at||lv.session_started_at||"",sessionLastTs:sel.session_last_ts||lv.session_last_ts||""});
+let ag=null;
+if(state.liveUi.selectedAgentId!=="__all__"&&agents.length){
+const tid=String(state.liveUi.selectedAgentId||"");
+ag=agents.find((a)=>a&&(String(a.id||"")===tid||String(a.conversation_id||"")===tid))||null;
+}
+state.slideOver={_liveAgent:true,title:ag?String(ag.role||ag.id||"Inspecteur agent"):"Flux & Activité session",render:(p)=>{
+p.appendChild(_renderLiveInspector(agents,ag,lv.recent_events||[],treeObj.idMap,{},Object.assign({},state.liveUi,{inSlideOver:true})));
+}};
+renderSlideOver();if(snap)restoreFocusAndScroll(snap);
+}
 function renderActiveView(fromPoll){
 const main=byId("g-content");if(!main)return;
-const t=getActiveTabObj();
+const t=getActiveTabObj(),liveUiArg=Object.assign({},state.liveUi,{phaseFilter:state.livePhaseFilter,searchQuery:state.liveSearchQ,compact:state.layoutMode==="compact"});
 if((t.kind==="live"||t.kind==="workflow")&&typeof renderLiveView==="function"&&!(state.loading&&!state.overview)){
 const tb=byId("g-live-toolbar"),bd=byId("g-live-body");
 if(tb&&bd&&main.firstChild===tb){
 const snap=captureFocusAndScroll();
-renderLiveView(main,state.live,Object.assign({},state.liveUi,{phaseFilter:state.livePhaseFilter,searchQuery:state.liveSearchQ}),{isPoll:Boolean(fromPoll)});
+renderLiveView(main,state.live,liveUiArg,{isPoll:Boolean(fromPoll)});
 restoreFocusAndScroll(snap);
 return;
 }
@@ -307,7 +338,7 @@ return;
 const snap=captureFocusAndScroll();clearNode(main);
 if(state.loading&&!state.overview)main.appendChild(el("div","empty","Connexion au serveur MCP Gravity..."));
 else{
-if(t.kind==="live"||t.kind==="workflow"){if(typeof renderLiveView==="function")renderLiveView(main,state.live,Object.assign({},state.liveUi,{phaseFilter:state.livePhaseFilter,searchQuery:state.liveSearchQ}),{});else main.appendChild(el("div","empty","Vue Session indisponible."))}
+if(t.kind==="live"||t.kind==="workflow"){if(typeof renderLiveView==="function")renderLiveView(main,state.live,liveUiArg,{});else main.appendChild(el("div","empty","Vue Session indisponible."))}
 else if(t.kind==="metrics"){if(typeof renderMetricsUnifiedView==="function")renderMetricsView(main);else main.appendChild(el("div","empty","Vue Historique indisponible."))}
 else if(t.kind==="architect")renderArchitectView(main);
 else if(t.kind==="generic")renderModuleView(main,t);
@@ -327,10 +358,12 @@ const CLICK_HANDLERS={
 "close-slideover":(t,ev)=>{if(!(t.classList&&t.classList.contains("slide-over-backdrop")&&ev&&ev.target!==t)){state.slideOver=null;renderSlideOver()}},
 "nav-projects":()=>navigateTo("architect"),
 "nav-history":(t)=>{const p=attr(t,"data-project");navigateTo("metrics",p?{metricsProject:p,metricsSub:"sessions"}:{})},
+"open-history":()=>navigateTo("metrics",{metricsSub:"sessions"}),
 "toggle-live-pause":()=>{state.liveUi.paused=!state.liveUi.paused;renderActiveView()},
-"select-live-agent":(t)=>{state.liveUi.selectedAgentId=attr(t,"data-agent-id");renderActiveView()},
-"live-clear-agent":()=>{state.liveUi.selectedAgentId="__all__";renderActiveView()},
-"filter-live-events":(t)=>{state.liveUi.eventFilter=attr(t,"data-ev-kind")||"";renderActiveView()},
+"select-live-agent":(t)=>{const aid=attr(t,"data-agent-id");if(!aid)return;if(state.layoutMode==="compact"){state.liveUi.selectedAgentId=aid;openLiveInspectorSlideOver();renderActiveView()}else{const cur=state.liveUi.selectedAgentId,ags=(state.live&&Array.isArray(state.live.agents))?state.live.agents:[],defId=(!cur&&ags[0])?String(ags[0].id||ags[0].conversation_id||""):"";state.liveUi.selectedAgentId=(cur===aid||(cur===""&&defId===aid))?"__all__":aid;renderActiveView()}},
+"open-live-inspector":()=>{state.liveUi.selectedAgentId="__all__";openLiveInspectorSlideOver()},
+"live-clear-agent":()=>{state.liveUi.selectedAgentId="__all__";if(state.slideOver&&state.slideOver._liveAgent)openLiveInspectorSlideOver();renderActiveView()},
+"filter-live-events":(t)=>{state.liveUi.eventFilter=attr(t,"data-ev-kind")||"";if(state.slideOver&&state.slideOver._liveAgent)openLiveInspectorSlideOver();renderActiveView()},
 "toggle-live-tree":(t)=>{const aid=attr(t,"data-agent-id");if(aid){state.liveUi.collapsedAgents[aid]=!state.liveUi.collapsedAgents[aid];renderActiveView()}},
 "toggle-live-all":(t)=>{const ids=attr(t,"data-ids").split(",").filter(Boolean),anyCol=Object.values(state.liveUi.collapsedAgents||{}).some(Boolean);state.liveUi.collapsedAgents={};if(!anyCol)ids.forEach((id)=>{state.liveUi.collapsedAgents[id]=true});renderActiveView()},
 "filter-live-phase":(t)=>{const p=attr(t,"data-phase");state.livePhaseFilter=(state.livePhaseFilter===p?"":p);renderActiveView()},
@@ -410,9 +443,9 @@ else if(_chgMap[n.id]){const[k,d]=_chgMap[n.id];state[k]=n.value||d;renderMetric
 });
 document.addEventListener("input",(ev)=>{
 const n=ev.target;if(!n)return;
-if(n.id==="g-live-q"){state.liveSearchQ=n.value||"";renderActiveView();return}
-if(n.id!=="g-metrics-q")return;state.metricsQ=n.value||"";state.metricsLimit=100;
-if(metricsSearchTimer)clearTimeout(metricsSearchTimer);metricsSearchTimer=setTimeout(()=>{metricsSearchTimer=null;loadMetricsState(false,true)},220);
+if(n.id==="g-metrics-q"){state.metricsQ=n.value||"";state.metricsLimit=100;if(metricsSearchTimer)clearTimeout(metricsSearchTimer);metricsSearchTimer=setTimeout(()=>{metricsSearchTimer=null;loadMetricsState(false,true)},220);return}
+if(n.id==="g-live-q"){state.liveSearchQ=n.value||"";if(globalSearchTimer)clearTimeout(globalSearchTimer);globalSearchTimer=setTimeout(()=>{globalSearchTimer=null;renderActiveView()},150);return}
+if(attr(n,"data-global-search")==="1"){if(n.id==="g-arch-q")state.architectQ=n.value||"";if(globalSearchTimer)clearTimeout(globalSearchTimer);globalSearchTimer=setTimeout(()=>{globalSearchTimer=null;renderActiveView()},180)}
 });
 window.addEventListener("resize",updateLayoutMode);
 window.addEventListener("message",(ev)=>{
