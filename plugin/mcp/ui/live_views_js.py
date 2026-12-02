@@ -256,6 +256,31 @@ const evErr=filtered.filter((e)=>e.kind==="error").length;if(evErr>0)evHead.appe
 evHead.appendChild(_renderEventFilterBar(evKind,h));
 pane.appendChild(evHead);pane.appendChild(_renderEventFeed(shown,"Aucun événement récent pour cet agent."));return pane;
 }
+function _renderDiaulosPanel(d){
+if(!d||typeof d!=="object")return null;
+const tot=Number(d.peer_turns_total||0),avail=Boolean(d.available);
+if(!avail&&tot<=0)return null;
+const p=el("section","panel wf-idle-bar",null,{id:"g-live-diaulos"}),hd=_ph(),lt=_ar(),rt=_ar();
+lt.appendChild(_pt("Pairs Diaulos"));
+const peers=Array.isArray(d.peers)?d.peers:[],pendL=Array.isArray(d.pending_peers)?d.pending_peers:[];
+const pendSet=new Set(pendL.map(String));
+if(d.pending_reply)lt.appendChild(makeBadge("Réponse attendue"+(pendL.length?" ("+pendL.length+")":""),"warn"));
+hd.appendChild(lt);
+rt.appendChild(el("span","mono num","Humain : "+fmtInt(d.user_turns||0)+" · Pairs : "+fmtInt(tot)+" ("+fmtInt(d.peer_turns_in||0)+" in / "+fmtInt(d.peer_turns_out||0)+" out)"));
+hd.appendChild(rt);p.appendChild(hd);
+if(peers.length){
+const list=el("div","pill-list");
+peers.slice(0,12).forEach((pr)=>{
+if(!pr||!pr.address)return;
+const addr=String(pr.address),inC=Number(pr.in_count||0),outC=Number(pr.out_count||0),pCnt=Number(pr.pending_count||0);
+const isP=Boolean(pr.pending_reply)||pendSet.has(addr)||pCnt>0,cls="badge"+(isP?" warn":(pr.live?" ok":""));
+const txt=addr+(pr.kind==="remote"?" [distant]":"")+" · "+inC+" in / "+outC+" out"+(pCnt>0?" · "+pCnt+" en att.":"");
+list.appendChild(el("span",cls,txt,{title:(pr.workspace?pr.workspace+" · ":"")+(pr.live?"actif":"hors ligne")}));
+});
+p.appendChild(list);
+}else if(avail)p.appendChild(el("div","kpi-sub","Aucun pair actif détecté."));
+return p;
+}
 function renderLiveView(container,liveArg,uiArg,handlersArg){
 const live=liveArg!==undefined?liveArg:(typeof state!=="undefined"?state.live:null),rawUi=uiArg||(typeof state!=="undefined"?(state.liveUi||{}):{}),h=handlersArg||{};
 const phaseFilter=rawUi.phaseFilter!=null?rawUi.phaseFilter:(typeof state!=="undefined"?(state.livePhaseFilter||""):"");
@@ -267,9 +292,10 @@ let tb=tbFound,body=bodyFound;
 if(tb&&body){_syncLiveToolbar(tb,live,ui,h);clearNode(body)}
 else{tb=_renderLiveToolbar(live,ui,h);body=el("div",null,null,{id:"g-live-body"});Object.assign(body.style,{display:"flex",flexDirection:"column",gap:"9px"});container.appendChild(tb);container.appendChild(body)}
 if(!live){body.appendChild(_emp("Chargement de la session en direct..."));return}
-const wfBlock=_renderLiveWorkflowBlock(live.workflow);
+const wfBlock=_renderLiveWorkflowBlock(live.workflow),diaBlock=_renderDiaulosPanel(live.diaulos);
 if(!live.available||!live.selected_session){
 if(wfBlock)body.appendChild(wfBlock);
+if(diaBlock)body.appendChild(diaBlock);
 (live.warnings||[]).forEach((w)=>body.appendChild(_nw(String(w))));
 const ep=_sec();ep.appendChild(_emp("Aucune session active détectée dans le dossier brain/."));
 const er=_ph();er.appendChild(el("div","kpi-sub","Les sessions archivées sont consultables dans l'onglet Historique."));
@@ -293,6 +319,7 @@ const kpiStrip=el("div","kpi-strip");
 ["Agents",fmtInt(sum.active_agents||0)+" / "+fmtInt(agC),(sum.waiting_agents||0)+" att. · "+(errAg>0?errAg+" err":(sum.done_agents||0)+" term."),(errAg>0||errCnt>0)?"error":""],
 ["Durée",fmtDuration(dAct),fmtInt(sum.llm_calls||0)+" LLM · "+fmtInt(sum.tool_calls||0)+" out."+(dWall?" · mural "+dWall:""),""]].forEach(([l,v,s,t])=>kpiStrip.appendChild(renderMetricKpiCard(l,v,s,t)));
 body.appendChild(kpiStrip);
+if(diaBlock)body.appendChild(diaBlock);
 const lastCtx=Number(_pick(live.last_context_tokens,sel.last_context_tokens,sum.last_context_tokens))||0;
 if(live.compact_recommended||sel.compact_recommended||sum.compact_recommended||lastCtx>=250000){
 body.appendChild(el("div","notice warn compact-tip","Compaction recommandée (> 250k)"+(lastCtx>0?" ("+fmtTokens(lastCtx)+")":"")+" — utilisez /compact ou /caveman."));

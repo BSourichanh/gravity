@@ -930,6 +930,65 @@ assert(wtTxt.includes("Worktrees actifs (2)") && wtTxt.includes("feat/ui") && wt
 assert(findAll(wtBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "copy-path" && n.attrs["data-path"] === "/tmp/wt-feat").length === 1, "worktree row includes copy-path button");
 state.architectQ = "";
 
+// Diaulos Live panel: hidden when unavailable && peer_turns_total === 0; visible with peers & Réponse attendue when active
+const noDiaBox = makeNode("div");
+renderLiveView(noDiaBox, Object.assign({}, lowCtxBox ? { available: true, selected_session: { conversation_id: "c-nodia" }, summary: { total_agents: 1 }, agents: [], recent_events: [], diaulos: { available: false, user_turns: 3, peer_turns_in: 0, peer_turns_out: 0, peer_turns_total: 0, pending_reply: false, pending_peers: [], peers: [] } } : {}), {});
+assert(findAll(noDiaBox, (n) => n.id === "g-live-diaulos").length === 0 && !collectText(noDiaBox).includes("Pairs Diaulos"), "Diaulos panel hidden when unavailable and peer_turns_total === 0");
+
+const diaBox = makeNode("div");
+renderLiveView(diaBox, {
+  available: true,
+  selected_session: { conversation_id: "c-dia" },
+  summary: { total_agents: 1 },
+  agents: [],
+  recent_events: [],
+  diaulos: {
+    available: true, user_turns: 2, peer_turns_in: 3, peer_turns_out: 2, peer_turns_total: 5,
+    pending_reply: true, pending_peers: ["remote:collegue-pc/claude:main"],
+    peers: [
+      { address: "remote:collegue-pc/claude:main", kind: "remote", in_count: 3, out_count: 2, live: true, workspace: "/repo/moon", pending_count: 0, pending_reply: true },
+      { address: "claude:local", kind: "claude", in_count: 0, out_count: 0, live: false, workspace: "/repo/local", pending_count: 1, pending_reply: true }
+    ]
+  }
+}, {});
+const diaTxt = collectText(diaBox);
+assert(findAll(diaBox, (n) => n.id === "g-live-diaulos").length === 1, "Diaulos panel rendered when active");
+assert(diaTxt.includes("Pairs Diaulos") && diaTxt.includes("Réponse attendue") && diaTxt.includes("remote:collegue-pc/claude:main [distant]") && diaTxt.includes("3 in / 2 out") && diaTxt.includes("Humain : 2") && diaTxt.includes("Pairs : 5"), "Diaulos live panel displays peers, in/out counts, and Réponse attendue");
+
+const diaHistOnlyBox = makeNode("div");
+renderLiveView(diaHistOnlyBox, {
+  available: true, selected_session: { conversation_id: "c-dia-ro" }, summary: { total_agents: 1 }, agents: [], recent_events: [],
+  diaulos: { available: false, user_turns: 1, peer_turns_in: 1, peer_turns_out: 1, peer_turns_total: 2, pending_reply: false, pending_peers: [], peers: [{ address: "claude:main", kind: "claude", in_count: 1, out_count: 1, live: false }] }
+}, {});
+const diaHistTxt = collectText(diaHistOnlyBox);
+assert(findAll(diaHistOnlyBox, (n) => n.id === "g-live-diaulos").length === 1 && !diaHistTxt.includes("Réponse attendue"), "Diaulos panel shown on peer_turns_total > 0 even when bridge absent, without pending badge");
+
+// Historique: Tours humain vs Échanges pairs & peer detail only when peer_turns > 0
+state.metricsSub = "overview";
+state.metrics.kpis = { sessions_count: 2, total_tokens: 15000, useful_tokens: 5000, total_user_turns: 6, diaulos_sessions_count: 1, diaulos_peer_turns_total: 4, diaulos_pending_reply_count: 1 };
+const diaOvBox = makeNode("div");
+renderMetricsUnifiedView(diaOvBox);
+const diaOvTxt = collectText(diaOvBox);
+assert(diaOvTxt.includes("Tours humain : 6") && diaOvTxt.includes("Échanges pairs : 4") && diaOvTxt.includes("Réponse attendue (1)"), "Historique overview displays Diaulos KPI bar when diaulos_peer_turns_total > 0");
+
+state.metricsSub = "sessions";
+state.metricsFilter = "recorded";
+state.metrics.records = [
+  { conversation_id: "cid-dia", detail_slug: "s-dia", label: "Dia Session", project: "gravity", status: "archived", input_tokens: 2000, output_tokens: 1000, total_tokens: 3000, diaulos: { user_turns: 4, peer_turns_in: 3, peer_turns_out: 2, peer_turns_total: 5, pending_reply: true, pending_peers: ["remote:pc/claude:1"], bridge_interruptions: 2, peers: [{ address: "remote:pc/claude:1", kind: "remote", in_count: 3, out_count: 2 }] } },
+  { conversation_id: "cid-solo", detail_slug: "s-solo", label: "Solo Session", project: "gravity", status: "archived", input_tokens: 1000, output_tokens: 500, total_tokens: 1500, diaulos: { user_turns: 3, peer_turns_in: 0, peer_turns_out: 0, peer_turns_total: 0, pending_reply: false, pending_peers: [], peers: [] } }
+];
+state.sessionTarget = "s-dia";
+state.sessionDetailSub = "summary";
+state.sessionDetail = { found: true, slug: "s-dia", conversation_id: "cid-dia", status: "archived", record: state.metrics.records[0], detail: { summary: { input_tokens: 2000, output_tokens: 1000 }, diaulos: state.metrics.records[0].diaulos, agents: [] } };
+const diaMetBox = makeNode("div");
+renderMetricsUnifiedView(diaMetBox);
+const diaCards = findAll(diaMetBox, (n) => n.className && n.className.includes("agent-card"));
+assert(collectText(diaCards[0]).includes("Tours humain : 4") && collectText(diaCards[0]).includes("Échanges pairs : 5") && collectText(diaCards[0]).includes("Réponse attendue"), "Diaulos session card shows human vs peer turns and pending badge");
+assert(!collectText(diaCards[1]).includes("Tours humain") && !collectText(diaCards[1]).includes("Échanges pairs"), "Solo session card hides Diaulos stats when peer_turns_total === 0");
+const diaSlideTxt = collectText(findAll(diaMetBox, (n) => n.className === "slide-over")[0]);
+assert(diaSlideTxt.includes("Tours humain") && diaSlideTxt.includes("Échanges pairs") && diaSlideTxt.includes("Pairs Diaulos") && diaSlideTxt.includes("remote:pc/claude:1 [distant]") && diaSlideTxt.includes("3 in / 2 out"), "Diaulos slide-over summary displays human vs peer turns and peer breakdown");
+state.sessionTarget = ""; state.sessionDetail = null;
+
 console.log(JSON.stringify({ ok: true }));
 """
 
@@ -1011,6 +1070,9 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertIn("fmtDurPair", LIVE_VIEWS_JS)
         self.assertIn("Session continue", LIVE_VIEWS_JS)
         self.assertIn("Compaction recommandée (> 250k)", LIVE_VIEWS_JS)
+        self.assertIn("_renderDiaulosPanel", LIVE_VIEWS_JS)
+        self.assertIn("Pairs Diaulos", LIVE_VIEWS_JS)
+        self.assertIn("Réponse attendue", LIVE_VIEWS_JS)
         self.assertIn("buildAgentHierarchy", CHARTS_JS)
         self.assertIn("renderAgentTree", CHARTS_JS)
         self.assertIn("renderTimelineBar", CHARTS_JS)
@@ -1031,6 +1093,9 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertIn("_clearMetricsSlideState", METRICS_VIEWS_JS)
         self.assertIn("Reprendre en direct", METRICS_VIEWS_JS)
         self.assertIn("reopen", METRICS_VIEWS_JS)
+        self.assertIn("Tours humain", METRICS_VIEWS_JS)
+        self.assertIn("Échanges pairs", METRICS_VIEWS_JS)
+        self.assertIn("Pairs Diaulos", METRICS_VIEWS_JS)
         self.assertIn("tbl-responsive", VIEWS_JS)
         self.assertIn("data-label", VIEWS_JS)
         self.assertIn("data-global-search", VIEWS_JS)

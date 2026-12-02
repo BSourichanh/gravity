@@ -1,0 +1,207 @@
+"""Unit tests for Diaulos live transcript merge with RO _shared/diaulos_reader.py (TASK-DIA-03)."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PLUGIN_ROOT = REPO_ROOT / "plugin"
+if str(PLUGIN_ROOT) not in sys.path:
+    sys.path.insert(0, str(PLUGIN_ROOT))
+
+from dashboard.providers import live_phases, live_provider  # noqa: E402
+
+
+def _write_jsonl(path: Path, rows: list[dict[str, object]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+
+class TestLiveDiaulosMerge(unittest.TestCase):
+    def setUp(self) -> None:
+        live_provider.reset_live_cache()
+
+    def tearDown(self) -> None:
+        live_provider.reset_live_cache()
+
+    def test_update_diaulos_acc_pending_transitions_and_zero_body_leak(self) -> None:
+        acc: dict[str, object] = {}
+        steps = [
+            {"type": "USER_INPUT", "created_at": "2026-12-02T10:00:00Z", "content": "SECRET_HUMAN_PROMPT"},
+            {"type": "USER_INPUT", "created_at": "2026-12-02T10:01:00Z", "content": '<bridge-message from="remote:pc/claude:main">SECRET_INBOUND_BODY</bridge-message>'},
+            {"type": "PLANNER_RESPONSE", "created_at": "2026-12-02T10:02:00Z", "tool_calls": [{"name": "run_command", "args": {"CommandLine": 'python3 ~/.agent-bridge/bridge.py send --reply-to m1 remote:pc/claude:main "SECRET_OUTBOUND_BODY"'}}]},
+            {"type": "USER_INPUT", "created_at": "2026-12-02T10:03:00Z", "content": '<bridge-message from="claude:sub">SECRET_SECOND_BODY</bridge-message>'},
+        ]
+        for idx, step in enumerate(steps):
+            live_phases.update_diaulos_acc(acc, step)
+            if idx == 1:
+                mid = live_phases.build_live_diaulos([acc], {"available": False, "peers": [], "inbox_pending": {}})
+                self.assertTrue(mid["pending_reply"])
+                self.assertEqual(mid["pending_peers"], ["remote:pc/claude:main"])
+            elif idx == 2:
+                replied = live_phases.build_live_diaulos([acc], {"available": False, "peers": [], "inbox_pending": {}})
+                self.assertFalse(replied["pending_reply"])
+                self.assertEqual(replied["pending_peers"], [])
+
+        final = live_phases.build_live_diaulos([acc], {"available": False, "peers": [], "inbox_pending": {}})
+        self.assertFalse(final["available"])
+        self.assertEqual(final["user_turns"], 1)
+        self.assertEqual(final["peer_turns_in"], 2)
+        self.assertEqual(final["peer_turns_out"], 1)
+        self.assertEqual(final["peer_turns_total"], 3)
+        self.assertTrue(final["pending_reply"])
+        self.assertEqual(final["pending_peers"], ["claude:sub"])
+        dumped = json.dumps(final)
+        for secret in ("SECRET_HUMAN_PROMPT", "SECRET_INBOUND_BODY", "SECRET_OUTBOUND_BODY", "SECRET_SECOND_BODY"):
+            self.assertNotIn(secret, dumped)
+
+    def test_get_live_session_state_bridge_absent_and_present_ro(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home_dir = root / "home"
+            home_dir.mkdir()
+            g_home = root / "gravity"
+            m_home = g_home / "metrics"
+            wf_home = g_home / "workflow"
+            brain = root / "brain"
+            cid = "11111111-2222-3333-4444-555555555555"
+            tpath = brain / cid / ".system_generated" / "logs" / "transcript.jsonl"
+            _write_jsonl(tpath, [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": "2026-12-02T11:00:00Z", "content": "Analyse simple"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": "2026-12-02T11:00:05Z", "model": "gemini-4-flash", "input_tokens": 100, "output_tokens": 20, "tool_calls": []},
+            ])
+
+            env_clean = {k: v for k, v in os.environ.items() if k != "AGENT_BRIDGE_HOME"}
+            with mock.patch.dict(os.environ, env_clean, clear=True):
+                solo = live_provider.get_live_session_state(
+                    session_id=cid, gravity_home=g_home, brain_dir=brain, metrics_home=m_home,
+                    workflow_home=wf_home, home_dir=home_dir, plugin_roots=[],
+                )
+            self.assertFalse((home_dir / ".agent-bridge").exists())
+            self.assertEqual(solo["diaulos"], {
+                "available": False, "user_turns": 1, "peer_turns_in": 0, "peer_turns_out": 0,
+                "peer_turns_total": 0, "pending_reply": False, "pending_peers": [], "peers": [],
+            })
+
+            # Append Diaulos messages to transcript (incremental JSONL) and populate $AGENT_BRIDGE_HOME
+            with tpath.open("a", encoding="utf-8") as fh:
+                for row in (
+                    {"step_index": 2, "type": "USER_INPUT", "created_at": "2026-12-02T11:01:00Z", "content": '<bridge-message from="remote:pc/claude:main">PRIVATE_MSG</bridge-message>'},
+                    {"step_index": 3, "type": "PLANNER_RESPONSE", "created_at": "2026-12-02T11:01:10Z", "model": "gemini-4-flash", "input_tokens": 200, "output_tokens": 40, "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 ~/.agent-bridge/bridge.py send remote:pc/claude:main 'SECRET_REPLY'"}}]},
+                    {"step_index": 4, "type": "USER_INPUT", "created_at": "2026-12-02T11:02:00Z", "content": '<bridge-message from="remote:pc/claude:main">PRIVATE_MSG_2</bridge-message>'},
+                ):
+                    fh.write(json.dumps(row) + "\n")
+            bridge = root / "bridge"
+            (bridge / "peers").mkdir(parents=True)
+            (bridge / "inbox" / f"agy-{cid}").mkdir(parents=True)
+            (bridge / "peers" / "remote-pc-claude-main.json").write_text(
+                json.dumps({"address": "remote:pc/claude:main", "workspace": "/repo/moonscape", "live": True, "last_seen": time.time()}),
+                encoding="utf-8",
+            )
+            (bridge / "peers" / f"agy-{cid}.json").write_text(
+                json.dumps({"address": f"agy:{cid}", "workspace": "/repo/gravity", "live": True}),
+                encoding="utf-8",
+            )
+            (bridge / "inbox" / f"agy-{cid}" / "100-m.json").write_text('{"id":"100","body":"TOP_SECRET_INBOX"}', encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {"AGENT_BRIDGE_HOME": str(bridge)}, clear=False):
+                merged = live_provider.get_live_session_state(
+                    session_id=cid, gravity_home=g_home, brain_dir=brain, metrics_home=m_home,
+                    workflow_home=wf_home, home_dir=home_dir, plugin_roots=[],
+                )
+                unchanged = live_provider.get_live_session_state(
+                    session_id=cid, since_signature=merged["signature"], gravity_home=g_home, brain_dir=brain,
+                    metrics_home=m_home, workflow_home=wf_home, home_dir=home_dir, plugin_roots=[],
+                )
+                self.assertTrue(unchanged["unchanged"])
+                # Adding a peer in bridge invalidates signature
+                (bridge / "peers" / "vibe-helper.json").write_text(
+                    json.dumps({"address": "vibe:helper", "workspace": "/repo/vibe", "live": True}),
+                    encoding="utf-8",
+                )
+                refreshed = live_provider.get_live_session_state(
+                    session_id=cid, since_signature=merged["signature"], gravity_home=g_home, brain_dir=brain,
+                    metrics_home=m_home, workflow_home=wf_home, home_dir=home_dir, plugin_roots=[],
+                )
+            self.assertFalse(refreshed["unchanged"])
+            dia = merged["diaulos"]
+            self.assertTrue(dia["available"])
+            self.assertEqual(dia["user_turns"], 1)
+            self.assertEqual(dia["peer_turns_in"], 2)
+            self.assertEqual(dia["peer_turns_out"], 1)
+            self.assertEqual(dia["peer_turns_total"], 3)
+            self.assertTrue(dia["pending_reply"])
+            self.assertEqual(dia["pending_peers"], ["remote:pc/claude:main"])
+            self.assertEqual(len(dia["peers"]), 1)
+            peer = dia["peers"][0]
+            self.assertEqual(peer["address"], "remote:pc/claude:main")
+            self.assertEqual(peer["kind"], "remote")
+            self.assertEqual(peer["workspace"], "/repo/moonscape")
+            self.assertTrue(peer["live"])
+            self.assertEqual((peer["in_count"], peer["out_count"]), (2, 1))
+            dumped_dia = json.dumps(refreshed["diaulos"])
+            for secret in ("PRIVATE_MSG", "SECRET_REPLY", "TOP_SECRET_INBOX"):
+                self.assertNotIn(secret, dumped_dia)
+            dumped_all = json.dumps(refreshed)
+            for secret in ("PRIVATE_MSG", "TOP_SECRET_INBOX"):
+                self.assertNotIn(secret, dumped_all)
+
+    def test_archive_only_session_projects_diaulos_and_merges_subagent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home_dir = root / "home"
+            home_dir.mkdir()
+            g_home = root / "gravity"
+            m_home = g_home / "metrics"
+            wf_home = g_home / "workflow"
+            brain = root / "brain"
+            root_cid = "aaaaaaaa-1111-2222-3333-444444444444"
+            sub_cid = "bbbbbbbb-1111-2222-3333-444444444444"
+            _write_jsonl(brain / root_cid / ".system_generated" / "logs" / "transcript.jsonl", [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": "2026-12-02T12:00:00Z", "content": "Go"},
+                {"step_index": 1, "type": "USER_INPUT", "created_at": "2026-12-02T12:01:00Z", "content": '<bridge-message from="claude:1">BODY</bridge-message>'},
+            ])
+            sub_dir = brain / root_cid / ".system_generated" / "subagents"
+            sub_dir.mkdir(parents=True)
+            (sub_dir / f"{sub_cid}.json").write_text(json.dumps({"conversationId": sub_cid, "state": "DONE"}), encoding="utf-8")
+            _write_jsonl(brain / sub_cid / ".system_generated" / "logs" / "transcript.jsonl", [
+                {"step_index": 0, "type": "PLANNER_RESPONSE", "created_at": "2026-12-02T12:02:00Z", "model": "gemini-4-flash", "input_tokens": 50, "output_tokens": 10, "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 bridge.py send claude"}}]},
+            ])
+
+            env_clean = {k: v for k, v in os.environ.items() if k != "AGENT_BRIDGE_HOME"}
+            with mock.patch.dict(os.environ, env_clean, clear=True):
+                st = live_provider.get_live_session_state(
+                    session_id=root_cid, gravity_home=g_home, brain_dir=brain, metrics_home=m_home,
+                    workflow_home=wf_home, home_dir=home_dir, plugin_roots=[],
+                )
+            self.assertEqual(st["diaulos"]["user_turns"], 1)
+            self.assertEqual(st["diaulos"]["peer_turns_in"], 1)
+            self.assertEqual(st["diaulos"]["peer_turns_out"], 1)
+            self.assertEqual(st["diaulos"]["peer_turns_total"], 2)
+
+            # Archive-only fallback with seed_diaulos
+            det_mock = {
+                "found": True, "slug": "2026-12-02_arch", "conversation_id": "cccccccc-1111-2222-3333-444444444444",
+                "record": {"conversation_id": "cccccccc-1111-2222-3333-444444444444", "detail_slug": "2026-12-02_arch", "status": "archived"},
+                "detail": {"summary": {"input_tokens": 100, "output_tokens": 50}, "diaulos": {"user_turns": 2, "peer_turns_in": 3, "peer_turns_out": 1, "pending_peers": ["vibe:1"], "peers": [{"address": "vibe:1", "kind": "vibe", "in_count": 3, "out_count": 1}]}},
+            }
+            with mock.patch.dict(os.environ, env_clean, clear=True), mock.patch.object(live_provider, "invoke_dashboard_provider", return_value=det_mock):
+                ao = live_provider.get_live_session_state(
+                    session_id="2026-12-02_arch", gravity_home=g_home, brain_dir=brain, metrics_home=m_home,
+                    workflow_home=wf_home, home_dir=home_dir, plugin_roots=[],
+                )
+            self.assertTrue(ao["archive_only"])
+            self.assertEqual(ao["diaulos"]["peer_turns_total"], 4)
+            self.assertTrue(ao["diaulos"]["pending_reply"])
+            self.assertEqual(ao["diaulos"]["pending_peers"], ["vibe:1"])
+
+
+if __name__ == "__main__":
+    unittest.main()

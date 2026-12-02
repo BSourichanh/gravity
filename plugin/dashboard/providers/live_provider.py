@@ -12,15 +12,16 @@ import threading
 import time
 from typing import Any, Callable, Optional, Sequence
 
+from _shared.diaulos_reader import read_diaulos_state
 from _shared.path_safety import is_symlink_or_junction, safe_home_dir
 from _shared.signal_bus import list_topic_signals
 from _shared.transcript_reader import extract_shell_nonzero_code, is_worktree_path, normalize_worktree_path, parse_iso_ts, read_jsonl_incremental, strip_file_uri
 from core.registry import resolve_gravity_home
 from dashboard.providers import enforce_payload_budget, normalize_plugin_roots, read_json_ro, short_digest, stat_token, truncate_preview, unchanged_response
 from dashboard.providers.live_phases import (
-    COMPACT_CONTEXT_THRESHOLD, MAX_PHASE_STEP_DELTA_S, append_active_interval, build_continuous_phases, intervals_duration_s,
+    COMPACT_CONTEXT_THRESHOLD, MAX_PHASE_STEP_DELTA_S, append_active_interval, build_continuous_phases, build_live_diaulos, intervals_duration_s,
     is_active_step_gap, merge_active_intervals, new_phase_metrics, new_phase_signals, normalize_session_mode,
-    resolve_session_mode, update_root_phase_acc,
+    resolve_session_mode, update_diaulos_acc, update_root_phase_acc,
 )
 from dashboard.providers.live_progress import (
     build_live_phases, build_live_progress, classify_agent_phase, collect_descendant_sig_tokens, collect_wf_refs_from_obj,
@@ -185,6 +186,7 @@ def _apply_transcript_obj(acc: dict[str, Any], obj: dict[str, Any], agent_id: st
         acc["last_step_index"] = max(acc["last_step_index"], clean_step)
     step_type, status = str(obj.get("type") or "").strip(), str(obj.get("status") or "").strip()
     update_root_phase_acc(acc, obj, prev_ts=prev_ts, cur_ts=ts, require_conception=is_root)
+    update_diaulos_acc(acc, obj)
     if prev_ts and ts and is_active_step_gap(step_type, obj.get("content")) and (dt0 := parse_iso_ts(prev_ts)) is not None and (dt1 := parse_iso_ts(ts)) is not None:
         if (d := max(0.0, (dt1 - dt0).total_seconds())) > 0.0:
             t1_ep = dt1.timestamp()
@@ -545,7 +547,8 @@ def get_live_session_state(
     session_id: str = "", since_signature: str = "", include_events: bool = True, full_conversation: bool = False, *,
     ws: str = "", gravity_home: Optional[Path] = None, brain_dir: Optional[Path] = None, metrics_home: Optional[Path] = None,
     workflow_home: Optional[Path] = None, registry_path: Optional[Path] = None, home_dir: Optional[Path] = None,
-    plugin_roots: Optional[Sequence[Path]] = None, plugins_dir: Optional[Any] = None, architect_state: Optional[dict[str, Any]] = None, **_: Any,
+    plugin_roots: Optional[Sequence[Path]] = None, plugins_dir: Optional[Any] = None, architect_state: Optional[dict[str, Any]] = None,
+    bridge_home: Optional[Any] = None, **_: Any,
 ) -> dict[str, Any]:
     """Return incremental read-only live session state from brain/ and Gravity Workflow."""
     eff_roots = normalize_plugin_roots(plugin_roots, plugins_dir)
@@ -627,6 +630,8 @@ def get_live_session_state(
     wf_slim = {k: wf_state.get(k) for k in ("available", "stage", "progress", "mode", "level", "preset_profile", "suggested_profile", "guard_status", "nodes", "selected_workspace")}
     wf_slim["progress"], wf_slim["progress_detail"], wf_slim["is_active"] = progress_info["label"], progress_info, str(wf_slim.get("stage") or "").strip().lower() not in ("", "idle")
     is_live_active = selected is not None and not selected.get("archived") and not selected.get("archive_only") and (sel_cid_str in active_captures or wf_slim["is_active"] or (int(selected.get("mtime_ns") or 0) > 0 and (now_s - (int(selected["mtime_ns"]) / 1e9)) <= eff_win_s))
+    eff_bridge = bridge_home if bridge_home is not None else (None if os.environ.get("AGENT_BRIDGE_HOME", "").strip() else ((Path(home_dir).expanduser() / ".agent-bridge") if home_dir is not None else None))
+    diaulos_fs = read_diaulos_state(eff_bridge)
     raw_mode_hint = (sel_cap or {}).get("session_mode") or sel_meta.get("session_mode") or ("" if isolate_reused else sel_rec.get("session_mode")) or ""
     sig_parts: list[Any] = [
         str(b_dir), q_cid, sel_cid_str, sel_key_str, bool(full_conversation), window_start_step, window_started_at, raw_mode_hint,
@@ -635,6 +640,7 @@ def get_live_session_state(
         json.dumps(architect_state or {}, sort_keys=True) if architect_state else "", "phases_v2", int(now_s // 60) if is_live_active else None,
         [(r["cid"], r.get("session_key") or r["cid"], r["mtime_ns"], bool(r.get("archived")), bool(r.get("archive_only"))) for r in roots],
         (detail_res.get("slug", ""), detail_res.get("source", "")) if isinstance(detail_res, dict) else "",
+        diaulos_fs,
     ]
     wf_file_fn = lambda p, pcid, is_msg: _collect_wf_children_from_file(p, pcid, is_msg_json=is_msg)
     first_ts_fn = lambda c: _read_first_transcript_ts(b_dir, c)
@@ -649,7 +655,7 @@ def get_live_session_state(
     sessions_list = [_build_session_item(r, active_captures, recorded_by_cid, session_meta) for r in roots]
     if selected is None:
         empty_phases = build_live_phases(wf_state, architect_state=architect_state)
-        resp = {"changed": True, "unchanged": False, "signature": sig, "available": False, "brain_dir": str(b_dir), "sessions": sessions_list, "selected_session": None, "session_started_at": "", "session_last_ts": "", "session_mode": "cycle", "last_context_tokens": 0, "compact_recommended": False, "agents": [], "recent_events": [], "summary": {"total_agents": 0, "active_agents": 0, "waiting_agents": 0, "done_agents": 0, "error_agents": 0, "duration_s": 0.0, "active_s": 0.0, "wall_clock_s": 0.0, "sum_agent_active_s": 0.0, "session_started_at": "", "session_last_ts": "", "last_context_tokens": 0, "compact_recommended": False, "session_mode": "cycle"}, "workflow": wf_slim, "phases": empty_phases["phases"], "current_phase": empty_phases["current_phase"]}
+        resp = {"changed": True, "unchanged": False, "signature": sig, "available": False, "brain_dir": str(b_dir), "sessions": sessions_list, "selected_session": None, "session_started_at": "", "session_last_ts": "", "session_mode": "cycle", "last_context_tokens": 0, "compact_recommended": False, "diaulos": build_live_diaulos((), diaulos_fs), "agents": [], "recent_events": [], "summary": {"total_agents": 0, "active_agents": 0, "waiting_agents": 0, "done_agents": 0, "error_agents": 0, "duration_s": 0.0, "active_s": 0.0, "wall_clock_s": 0.0, "sum_agent_active_s": 0.0, "session_started_at": "", "session_last_ts": "", "last_context_tokens": 0, "compact_recommended": False, "session_mode": "cycle"}, "workflow": wf_slim, "phases": empty_phases["phases"], "current_phase": empty_phases["current_phase"]}
         return {**resp, "warnings": extra_warnings} if extra_warnings else resp
     if selected.get("archive_only"):
         ao_payload = project_session_detail_to_live(detail_res, fallback_entry=selected.get("rec_meta") or sel_rec, cid=sel_cid_str, sessions_list=sessions_list, brain_dir=str(b_dir), signature=sig, wf_slim=wf_slim, architect_state=architect_state)
@@ -658,7 +664,7 @@ def get_live_session_state(
         ao_mode = normalize_session_mode(ao_rec.get("session_mode") or ao_det.get("session_mode") or sel_rec.get("session_mode"))
         ao_ctx = int((ao_payload.get("summary") or {}).get("context_tokens") or 0)
         ao_cmp = ao_ctx >= COMPACT_CONTEXT_THRESHOLD
-        ao_payload.update({"session_mode": ao_mode, "last_context_tokens": ao_ctx, "compact_recommended": ao_cmp})
+        ao_payload.update({"session_mode": ao_mode, "last_context_tokens": ao_ctx, "compact_recommended": ao_cmp, "diaulos": build_live_diaulos((), diaulos_fs, self_cid=sel_cid_str, seed_diaulos=ao_det.get("diaulos") or ao_rec.get("diaulos"))})
         if isinstance((ao_sum := ao_payload.get("summary")), dict):
             ao_sum.update({"session_mode": ao_mode, "last_context_tokens": ao_ctx, "compact_recommended": ao_cmp})
         if isinstance((sel_ao := ao_payload.get("selected_session")), dict):
@@ -686,11 +692,14 @@ def get_live_session_state(
     r_ws, r_kind = _resolve_agent_workspace(root_acc, uris=[], meta_cwd=root_cwd, root_ws=root_ws, root_parent=root_parent)
     is_arch = bool(selected.get("archived"))
     agent_interval_lists: list[Sequence[tuple[float, float]]] = []
+    agent_diaulos_accs: list[dict[str, Any]] = []
 
     def _build_entry_collect(**kw: Any) -> dict[str, Any]:
         acc_arg = kw.get("acc")
-        if isinstance(acc_arg, dict) and acc_arg.get("active_intervals"):
-            agent_interval_lists.append(acc_arg["active_intervals"])
+        if isinstance(acc_arg, dict):
+            if acc_arg.get("active_intervals"):
+                agent_interval_lists.append(acc_arg["active_intervals"])
+            agent_diaulos_accs.append(acc_arg)
         return _build_agent_entry(**kw)
 
     agents, all_events = discover_live_tree(
@@ -740,6 +749,7 @@ def get_live_session_state(
             "session_mode": session_mode, "last_context_tokens": last_context_tokens, "compact_recommended": compact_recommended,
         },
         "agents": agents, "recent_events": all_events if include_events else [],
+        "diaulos": build_live_diaulos(agent_diaulos_accs, diaulos_fs, self_cid=sel_cid),
         "summary": {"total_agents": len(agents), "active_agents": sc["active"], "waiting_agents": sc["waiting"], "done_agents": sc["done"], "error_agents": sc["error"], "useful_tokens": tot_useful, "cache_read_tokens": tot_cache, "cache_hit_pct": round((tot_cache / tot_prompt) * 100.0, 2) if tot_prompt > 0 else 0.0, "max_context_tokens": max((a["max_context_tokens"] for a in agents), default=0), "context_tokens": agents[0]["context_tokens"], "last_context_tokens": last_context_tokens, "compact_recommended": compact_recommended, "session_mode": session_mode, "thinking_est_tokens": sum(a["thinking_est_tokens"] for a in agents), "llm_calls": sum(a["llm_calls"] for a in agents), "tool_calls": sum(a["tool_calls"] for a in agents), "error_count": sum(a["error_count"] for a in agents), "duration_s": session_active_s, "active_s": session_active_s, "wall_clock_s": wall_clock_s, "sum_agent_active_s": sum_agent_active_s, "session_started_at": session_started_at, "session_last_ts": session_last_ts, "background_tasks": root_task_logs_count},
         "workflow": wf_slim, "phases": phases_info["phases"], "current_phase": phases_info["current_phase"],
     }

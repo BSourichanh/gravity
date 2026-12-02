@@ -6,6 +6,11 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 ## [Unreleased]
 
 ### Added
+- **[TASK-DIA-03] Observabilité Diaulos dans le Dashboard `Session` Live & `Historique` (`SPEC-DIA-01`) :**
+  - `plugin/dashboard/providers/live_phases.py` & `plugin/dashboard/providers/live_provider.py` *(759 L `< 800`)* : fusion incrémentale des échanges Diaulos du transcript live (`<bridge-message from="...">`, `bridge.py send`) avec l'état RO optionnel `_shared/diaulos_reader.py` (`peers/`, `inbox/`, silencieux si absent, 0 corps de message), exposant `diaulos` (`available`, `user_turns`, `peer_turns_in`, `peer_turns_out`, `peer_turns_total`, `pending_reply`, `pending_peers`, `peers`).
+  - `plugin/mcp/ui/live_views_js.py` : encart conditionnel **« Pairs Diaulos »** affiché uniquement lorsque `diaulos.available || peer_turns_total > 0` (pairs actifs/distants, compteurs `in`/`out`, badge d'alerte **`Réponse attendue`** quand `pending_reply` est vrai).
+  - `plugin/mcp/ui/metrics_views_js.py` : distinction **`Tours humain`** vs **`Échanges pairs`** et détail par pair dans `Historique` (synthèse, cartes session & tiroir détail) lorsque `peer_turns_total > 0` (`0` `innerHTML`, bundle HTML `<= 145 000 B`).
+  - `tests/test_live_diaulos_merge.py` & `tests/test_ui_live_and_charts.py` : couverture unitaire fusion live + `~/.agent-bridge` absent/présent, transitions `pending_reply`, 0 fuite de corps de message, rendu conditionnel Live/Historique et budget HTML.
 - **[TASK-UX-32] UI Dashboard `.md` slide-over, `Reprendre en direct`, mode continu & worktrees (`SPEC-UX-10`) :**
   - `plugin/mcp/ui/app_js.py` : fallback automatique `openMarkdownFile(uri)` vers `gravity_read_markdown_file` sur `isError`/exception de `toggle-aux-pane` avec rendu pure DOM dans `state.slideOver`, action `copy-path` (**« Copier le chemin »**), et câblage de l'action `reopen` vers l'onglet `Session`.
   - `plugin/mcp/ui/live_views_js.py` : affichage du badge **`Session continue`** et des barres de répartition par activité (% durée et tokens) lorsque `session_mode === "continuous"` au lieu du stepper linéaire 4 phases, et notice discrète `Compaction recommandée (> 250k)` suggérant `/compact` et `/caveman`.

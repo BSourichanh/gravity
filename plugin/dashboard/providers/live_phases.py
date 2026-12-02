@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import re
+import shlex
 from typing import Any, Callable, Optional, Sequence
 
+from _shared.diaulos_reader import classify_peer_kind
 from _shared.transcript_reader import normalize_user_prompt, parse_iso_ts, strip_file_uri
 
 CYCLE_PHASES: tuple[tuple[str, str], ...] = (("conception", "Conception"), ("planification", "Planification"), ("production", "Production"), ("validation", "Validation"))
@@ -417,9 +420,198 @@ def apply_phase_buckets(
         _add_bucket(buckets[PHASE_INDEX[ag_phase]], agents_inc=1, useful=useful, tokens=tot, duration_s=max(0.0, float(ag.get("duration_s") or 0.0)))
 
 
+_SHELL_TOOLS: frozenset[str] = frozenset({"run_command", "execute_command", "bash", "shell"})
+_SEND_VAL_FLAGS: frozenset[str] = frozenset({"--reply-to", "--from", "--subject", "--priority", "--type", "--thread", "--home", "--bridge-home", "-f"})
+_SHELL_SEPS: frozenset[str] = frozenset({";", "&", "&&", "|", "||"})
+_BRIDGE_TAG_RE = re.compile(r"<bridge-message\b([^>]*)>", re.IGNORECASE)
+_BRIDGE_FROM_RE = re.compile(r"""\bfrom\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.IGNORECASE)
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _sanitize_peer_addr(raw: Any, fallback: str = "") -> str:
+    if not isinstance(raw, str):
+        return fallback
+    cleaned = _CTRL_CHARS_RE.sub("", raw).strip().strip("\"'")
+    return cleaned[:160] if cleaned else fallback
+
+
+def _parse_bridge_messages(content: Any) -> list[str]:
+    if not isinstance(content, str) or "<bridge-message" not in content.lower():
+        return []
+    out: list[str] = []
+    for m in _BRIDGE_TAG_RE.finditer(content):
+        fm = _BRIDGE_FROM_RE.search(m.group(1) or "")
+        raw_from = (fm.group(1) or fm.group(2) or fm.group(3) or "") if fm else ""
+        out.append(_sanitize_peer_addr(raw_from, "unknown"))
+    return out
+
+
+def _extract_bridge_send_targets(cmd_raw: Any) -> list[str]:
+    if not isinstance(cmd_raw, str) or "bridge.py" not in cmd_raw.lower():
+        return []
+    try:
+        lex = shlex.shlex(cmd_raw, posix=True, punctuation_chars=";&|")
+        lex.whitespace_split = True
+        toks = list(lex)
+    except ValueError:
+        toks = cmd_raw.split()
+    out: list[str] = []
+    i = 0
+    while i < len(toks):
+        if Path(toks[i].replace("\\", "/")).name.lower() == "bridge.py":
+            j = i + 1
+            while j < len(toks) and toks[j].startswith("-") and toks[j] not in _SHELL_SEPS:
+                j += 2 if ("=" not in toks[j] and toks[j].lower() in _SEND_VAL_FLAGS) else 1
+            if j < len(toks) and toks[j].lower() == "send":
+                j += 1
+                while j < len(toks) and toks[j].startswith("-") and toks[j] not in _SHELL_SEPS:
+                    j += 2 if ("=" not in toks[j] and toks[j].lower() in _SEND_VAL_FLAGS) else 1
+                if j < len(toks) and toks[j] not in _SHELL_SEPS and (dest := _sanitize_peer_addr(toks[j])):
+                    out.append(dest)
+                i = j + 1
+                continue
+        i += 1
+    return out
+
+
+def _max_iso_str(cur: str, cand: str) -> str:
+    if not cand:
+        return cur
+    if not cur:
+        return cand
+    d0, d1 = parse_iso_ts(cur), parse_iso_ts(cand)
+    if d0 is not None and d1 is not None:
+        return cand if d1 >= d0 else cur
+    return cand if cand >= cur else cur
+
+
+def _dia_touch(d: dict[str, Any], raw_addr: str, *, is_in: bool, ts: str) -> None:
+    d["seq"] += 1
+    peers: dict[str, dict[str, Any]] = d["peers"]
+    addr = raw_addr
+    if not is_in and addr not in peers and ":" not in addr:
+        kind = classify_peer_kind(addr)
+        cands = [a for a, info in peers.items() if info["kind"] == kind and info["in_count"] > 0]
+        if len(cands) == 1:
+            addr = cands[0]
+    p = peers.setdefault(addr, {"address": addr, "kind": classify_peer_kind(addr), "in_count": 0, "out_count": 0, "last_in_ts": "", "last_out_ts": "", "in_seq": -1, "out_seq": -1})
+    p["in_count" if is_in else "out_count"] += 1
+    p["in_seq" if is_in else "out_seq"] = d["seq"]
+    k_ts = "last_in_ts" if is_in else "last_out_ts"
+    p[k_ts] = _max_iso_str(p[k_ts], ts)
+
+
+def update_diaulos_acc(acc: dict[str, Any], obj: dict[str, Any]) -> None:
+    """Incrementally track Diaulos user/peer turns on `acc` without storing message bodies."""
+    d = acc.setdefault("_diaulos", {"user_turns": 0, "peer_turns_in": 0, "peer_turns_out": 0, "seq": 0, "peers": {}})
+    stype, ts = str(obj.get("type") or "").strip(), str(obj.get("created_at") or "").strip()
+    if stype == "USER_INPUT":
+        if addrs := _parse_bridge_messages(obj.get("content") or ""):
+            for addr in addrs:
+                d["peer_turns_in"] += 1
+                _dia_touch(d, addr, is_in=True, ts=ts)
+        else:
+            d["user_turns"] += 1
+        return
+    if stype == "PLANNER_RESPONSE":
+        for tc in (obj.get("tool_calls") if isinstance(obj.get("tool_calls"), list) else ()):
+            if isinstance(tc, dict) and str(tc.get("name") or "").strip().lower() in _SHELL_TOOLS and isinstance(tc.get("args"), dict):
+                for dest in _extract_bridge_send_targets(tc["args"].get("CommandLine") or tc["args"].get("command") or ""):
+                    d["peer_turns_out"] += 1
+                    _dia_touch(d, dest, is_in=False, ts=ts)
+
+
+def build_live_diaulos(
+    accs: Sequence[dict[str, Any]],
+    fs_state: Optional[dict[str, Any]] = None,
+    *,
+    self_cid: str = "",
+    seed_diaulos: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Merge incremental transcript Diaulos stats with RO `_shared.diaulos_reader` state."""
+    user_turns = peer_in = peer_out = self_inbox = 0
+    peers_map: dict[str, dict[str, Any]] = {}
+    pending_hint: dict[str, bool] = {}
+
+    def _ingest_peer(addr: str, kind: str, in_c: int, out_c: int, in_ts: str, out_ts: str, is_pend: bool) -> None:
+        cur = peers_map.get(addr)
+        if cur is None:
+            peers_map[addr] = {"address": addr, "kind": kind or classify_peer_kind(addr), "in_count": in_c, "out_count": out_c, "last_in_ts": in_ts or None, "last_out_ts": out_ts or None, "workspace": "", "live": False, "pending_count": 0, "pending_reply": False}
+        else:
+            cur["in_count"] += in_c; cur["out_count"] += out_c
+            cur["last_in_ts"] = _max_iso_str(cur["last_in_ts"] or "", in_ts) or None
+            cur["last_out_ts"] = _max_iso_str(cur["last_out_ts"] or "", out_ts) or None
+        if is_pend:
+            pending_hint[addr] = True
+        elif out_c > 0:
+            pending_hint[addr] = False
+
+    if isinstance(seed_diaulos, dict):
+        user_turns += max(0, int(seed_diaulos.get("user_turns") or 0))
+        peer_in += max(0, int(seed_diaulos.get("peer_turns_in") or 0))
+        peer_out += max(0, int(seed_diaulos.get("peer_turns_out") or 0))
+        seed_pend = set(str(x) for x in (seed_diaulos.get("pending_peers") or ()) if isinstance(x, str))
+        for p in (seed_diaulos.get("peers") or ()):
+            if isinstance(p, dict) and (addr := _sanitize_peer_addr(p.get("address"))):
+                _ingest_peer(addr, str(p.get("kind") or ""), max(0, int(p.get("in_count") or 0)), max(0, int(p.get("out_count") or 0)), str(p.get("last_in_ts") or ""), str(p.get("last_out_ts") or ""), addr in seed_pend)
+
+    for acc in accs:
+        d = acc.get("_diaulos") if isinstance(acc, dict) else None
+        if not isinstance(d, dict):
+            continue
+        user_turns += int(d.get("user_turns") or 0)
+        peer_in += int(d.get("peer_turns_in") or 0)
+        peer_out += int(d.get("peer_turns_out") or 0)
+        for p in (d.get("peers") or {}).values():
+            _ingest_peer(p["address"], p["kind"], p["in_count"], p["out_count"], p["last_in_ts"], p["last_out_ts"], p["in_count"] > 0 and p["in_seq"] > p["out_seq"])
+
+    fs = fs_state if isinstance(fs_state, dict) else {}
+    inbox_pending = fs.get("inbox_pending") if isinstance(fs.get("inbox_pending"), dict) else {}
+    self_addr = f"agy:{self_cid}" if self_cid else ""
+    for fp in (fs.get("peers") if isinstance(fs.get("peers"), list) else ()):
+        if not isinstance(fp, dict) or not (addr := _sanitize_peer_addr(fp.get("address"))):
+            continue
+        if addr == self_addr and addr not in peers_map:
+            continue
+        p_cnt = max(0, int(fp.get("pending_count") or inbox_pending.get(addr, 0) or 0))
+        cur = peers_map.setdefault(addr, {"address": addr, "kind": str(fp.get("kind") or classify_peer_kind(addr)), "in_count": 0, "out_count": 0, "last_in_ts": None, "last_out_ts": None, "workspace": "", "live": False, "pending_count": 0, "pending_reply": False})
+        if fp.get("workspace"):
+            cur["workspace"] = str(fp["workspace"])
+        cur["live"] = bool(fp.get("live"))
+        cur["pending_count"] = max(cur["pending_count"], p_cnt)
+    for raw_addr, raw_cnt in inbox_pending.items():
+        if not (addr := _sanitize_peer_addr(raw_addr)) or (cnt := max(0, int(raw_cnt or 0))) <= 0:
+            continue
+        if addr == self_addr:
+            self_inbox += cnt
+        elif addr not in peers_map:
+            peers_map[addr] = {"address": addr, "kind": classify_peer_kind(addr), "in_count": 0, "out_count": 0, "last_in_ts": None, "last_out_ts": None, "workspace": "", "live": False, "pending_count": cnt, "pending_reply": True}
+        else:
+            peers_map[addr]["pending_count"] = max(peers_map[addr]["pending_count"], cnt)
+
+    pending_peers: list[str] = []
+    for addr, p in peers_map.items():
+        dt_i, dt_o = parse_iso_ts(p["last_in_ts"]), parse_iso_ts(p["last_out_ts"])
+        tr_pend = p["in_count"] > 0 and (p["out_count"] <= 0 or (dt_i > dt_o if (dt_i is not None and dt_o is not None and dt_i != dt_o) else pending_hint.get(addr, False)))
+        p["pending_reply"] = bool(tr_pend or p["pending_count"] > 0)
+        if p["pending_reply"]:
+            pending_peers.append(addr)
+    peers_out = sorted(peers_map.values(), key=lambda x: (-(x["in_count"] + x["out_count"]), 0 if x["live"] else 1, x["address"]))
+    return {
+        "available": bool(fs.get("available")),
+        "user_turns": user_turns,
+        "peer_turns_in": peer_in,
+        "peer_turns_out": peer_out,
+        "peer_turns_total": peer_in + peer_out,
+        "pending_reply": bool(pending_peers) or self_inbox > 0,
+        "pending_peers": sorted(pending_peers),
+        "peers": peers_out,
+    }
+
+
 __all__ = [
     "COMPACT_CONTEXT_THRESHOLD", "CYCLE_PHASES", "MAX_PHASE_STEP_DELTA_S", "PHASE_IDS", "PHASE_INDEX", "SESSION_MODES",
-    "append_active_interval", "apply_phase_buckets", "build_continuous_phases", "classify_tool_phase", "classify_user_input_phase",
+    "append_active_interval", "apply_phase_buckets", "build_continuous_phases", "build_live_diaulos", "classify_tool_phase", "classify_user_input_phase",
     "classify_write_phase", "intervals_duration_s", "is_active_step_gap", "merge_active_intervals",
-    "new_phase_metrics", "new_phase_signals", "normalize_phase_id", "normalize_session_mode", "resolve_session_mode", "update_root_phase_acc",
+    "new_phase_metrics", "new_phase_signals", "normalize_phase_id", "normalize_session_mode", "resolve_session_mode", "update_diaulos_acc", "update_root_phase_acc",
 ]

@@ -13,6 +13,14 @@ const _d=(c,t,a)=>el("div",c,t,a),_s=(c,t,a)=>el("span",c,t,a),_actBtn=_vb;
 const _cli=(a,c,t,ex)=>Object.assign({"data-cli-action":a,"data-cid":c,"data-target":t},ex||{});
 const _updLbl=(dc)=>dc>0?("Mettre à jour (+"+dc+" appels)"):"Mettre à jour";
 const _updAttrs=(cid,tg,lbl,sl)=>{const a=_cli("update",cid,tg);if(lbl)a["data-label"]=lbl;if(sl){a["data-slug"]=sl;a["data-detail-slug"]=sl}return a};
+function _diaInfo(r,s){
+const d=(s&&s.diaulos)||(r&&r.diaulos)||null;
+const pIn=Number((d?d.peer_turns_in:(s&&s.peer_turns_in!=null?s.peer_turns_in:(r&&r.peer_turns_in)))||0)||0;
+const pOut=Number((d?d.peer_turns_out:(s&&s.peer_turns_out!=null?s.peer_turns_out:(r&&r.peer_turns_out)))||0)||0;
+const pTot=Number((d&&d.peer_turns_total!=null?d.peer_turns_total:(pIn+pOut)))||0;
+const uT=Number((d&&d.user_turns!=null?d.user_turns:(s&&s.user_turns!=null?s.user_turns:(r&&r.user_turns)))||0)||0;
+return{user_turns:uT,in_c:pIn,out_c:pOut,total:pTot,pending:Boolean(d&&d.pending_reply),pending_peers:(d&&Array.isArray(d.pending_peers))?d.pending_peers:[],interruptions:Number((d&&d.bridge_interruptions)||0)||0,peers:(d&&Array.isArray(d.peers))?d.peers:[]};
+}
 const _clearMetricsSlideState=()=>Object.assign(state,{sessionTarget:"",sessionDetail:null,sessionEditOpen:false,sessionDeleteConfirm:false,pendingDeleteTarget:"",auditTarget:"",auditData:null,metricsPurgeOpen:false,metricsPurgeScope:""});
 const PURGE_SCOPES=[["history","Historique & rapports","Vide historique, rapports et METRICS.md."],["pending","File À enregistrer & orphelines","Purge captures orphelines et antérieur."],["ignored","Sessions ignorées","Vide la liste des ignorées."],["all","Tout réinitialiser","Réinitialise tout (hors brain/)."]];
 function _mkSel(id,lbl,items,val){
@@ -90,7 +98,16 @@ const maxCtx=Number(kpis.max_context_tokens||0),alerts=Number(kpis.context_alert
 ["Cache Hit moyen",fmtPct(kpis.avg_cache_hit_rate_pct||0),"Coût "+fmtUsd(kpis.cost_usd||0)+" · éco. "+fmtUsd(kpis.cache_savings_usd||0),{series:recs.map((r)=>Number(r.cache_hit_rate_pct||0)),seriesColor:"var(--g-c3)"}],
 ["Pression contexte",maxCtx>0?fmtTokens(maxCtx):(fmtInt(kpis.archived_count||0)+" archivée(s)"),maxCtx>0?(alerts+" alerte(s) · "+crits+" critique(s)"):(fmtInt(kpis.active_count||0)+" active(s)"),{tone:crits>0?"error":(alerts>0?"warn":"")}]
 ].forEach(([l,v,s,o])=>kpiGrid.appendChild(renderMetricKpiCard(l,v,s,o)));
-container.appendChild(kpiGrid);container.appendChild(_renderAxisAnalytics(met));
+container.appendChild(kpiGrid);
+if(Number(kpis.diaulos_peer_turns_total||0)>0){
+const db=_d("notice actions-row");db.appendChild(_s("kpi-lbl","Diaulos :"));
+db.appendChild(makeBadge("Tours humain : "+fmtInt(kpis.total_user_turns||0),""));
+db.appendChild(makeBadge("Échanges pairs : "+fmtInt(kpis.diaulos_peer_turns_total||0),"info"));
+if(Number(kpis.diaulos_sessions_count||0)>0)db.appendChild(_s("mono",fmtInt(kpis.diaulos_sessions_count)+" sess."));
+if(Number(kpis.diaulos_pending_reply_count||0)>0)db.appendChild(makeBadge("Réponse attendue ("+fmtInt(kpis.diaulos_pending_reply_count)+")","warn"));
+container.appendChild(db);
+}
+container.appendChild(_renderAxisAnalytics(met));
 const wsRows=(met.by_workspace&&met.by_workspace.length)?met.by_workspace:(met.by_project||[]).map((p)=>({workspace:p.project,kind:resolveWorkspaceKind(p.project,p.workspace_kind||p.kind),useful_tokens:Number(p.useful_tokens||0),sessions:p.sessions}));
 const atT=wsRows.filter((w)=>w.kind==="atelier").reduce((a,w)=>a+(Number(w.useful_tokens)||0),0),cdT=wsRows.filter((w)=>w.kind!=="atelier").reduce((a,w)=>a+(Number(w.useful_tokens)||0),0);
 const wsP=_sec(),wsH=_ph(),wsM=_ar();
@@ -197,9 +214,17 @@ if(tRows.length){drawer.appendChild(_pt("Outils utilisés"));drawer.appendChild(
 const dup=_pick(eff.duplicate_role_spawns&&eff.duplicate_role_spawns.duplicate_agent_count,rec.duplicate_spawns),rw=_pick(eff.rewind_waste&&eff.rewind_waste.rewind_calls,rec.rewind_calls),intr=_pick(eff.interrupted_agents&&eff.interrupted_agents.count,rec.interrupted_agents);
 drawer.appendChild(_kvList([["Erreurs",fmtInt(_pick(summary.total_error_steps,rec.error_steps))+" ("+fmtPct(_pick(summary.error_rate_pct,rec.error_rate_pct))+")"],["Doublons",fmtInt(dup)],["Rewinds",fmtInt(rw)],["Interrompus",fmtInt(intr)],["Compactions",fmtInt(_pick(det.compaction_count,summary.compaction_count,rec.compaction_count))],["Raisonnement",fmtTokens(_pick(det.thinking_est_tokens,summary.thinking_est_tokens,rec.thinking_est_tokens))],["Pic contexte",fmtTokens(maxCtx)+(maxCtx>CTX_CRIT_TOKENS?" [Critique >200k]":(maxCtx>CTX_WARN_TOKENS?" [Alerte >128k]":""))],["Source",(sd&&sd.source)||"history"]]));
 }else{
-const inT=_pick(summary.input_tokens,rec.input_tokens),outT=_pick(summary.output_tokens,rec.output_tokens),caT=_pick(summary.cache_read_tokens,rec.cache_read_tokens),useful=(Number(inT)+Number(outT))||_recUseful(rec),sW=_opt(summary.wall_clock_s,rec.wall_clock_s,summary.lifespan_s,rec.lifespan_s),sA=_opt(summary.active_s,rec.active_s,summary.duration_s,rec.duration_s,sW);
+const inT=_pick(summary.input_tokens,rec.input_tokens),outT=_pick(summary.output_tokens,rec.output_tokens),caT=_pick(summary.cache_read_tokens,rec.cache_read_tokens),useful=(Number(inT)+Number(outT))||_recUseful(rec),sW=_opt(summary.wall_clock_s,rec.wall_clock_s,summary.lifespan_s,rec.lifespan_s),sA=_opt(summary.active_s,rec.active_s,summary.duration_s,rec.duration_s,sW),dia=_diaInfo(rec,det);
 drawer.appendChild(renderContextGauge(maxCtx,maxCtx,{label:"Pic contexte"}));
-drawer.appendChild(_kvList([["ID",cid||"—"],["Projet",rec.project||det.project||"—"],["Modèle",rec.primary_model||"—"],["Tokens utiles",fmtTokens(useful)+" (entrée "+fmtTokens(inT)+" · sortie "+fmtTokens(outT)+")"],["Cache lu",fmtTokens(caT)+" ("+fmtPct(_pick(summary.cache_hit_rate_pct,rec.cache_hit_rate_pct))+")"],["Appels / outils",fmtInt(_pick(summary.total_llm_calls,rec.llm_calls))+" / "+fmtInt(_pick(summary.total_tool_calls,rec.tool_calls))],["Durée / Parallèle",fmtDurPair(sA,sW)+" · "+Number(_pick(summary.parallelism_factor,rec.parallelism_factor,1)).toFixed(1)+"x"],["Latence p95",fmtLatency(_pick(det.latency_p95_ms,summary.latency_p95_ms,rec.latency_p95_ms))]]));
+const kvRows=[["ID",cid||"—"],["Projet",rec.project||det.project||"—"],["Modèle",rec.primary_model||"—"],["Tokens utiles",fmtTokens(useful)+" (entrée "+fmtTokens(inT)+" · sortie "+fmtTokens(outT)+")"],["Cache lu",fmtTokens(caT)+" ("+fmtPct(_pick(summary.cache_hit_rate_pct,rec.cache_hit_rate_pct))+")"],["Appels / outils",fmtInt(_pick(summary.total_llm_calls,rec.llm_calls))+" / "+fmtInt(_pick(summary.total_tool_calls,rec.tool_calls))],["Durée / Parallèle",fmtDurPair(sA,sW)+" · "+Number(_pick(summary.parallelism_factor,rec.parallelism_factor,1)).toFixed(1)+"x"],["Latence p95",fmtLatency(_pick(det.latency_p95_ms,summary.latency_p95_ms,rec.latency_p95_ms))]];
+if(dia.total>0){kvRows.push(["Tours humain",fmtInt(dia.user_turns)],["Échanges pairs",fmtInt(dia.total)+" ("+fmtInt(dia.in_c)+" in · "+fmtInt(dia.out_c)+" out"+(dia.interruptions>0?" · "+fmtInt(dia.interruptions)+" interr.":"")+")"])}
+drawer.appendChild(_kvList(kvRows));
+if(dia.total>0&&dia.peers.length){
+const dp=_sec(),dh=_ph(),dl=_d("pill-list"),pSet=new Set(dia.pending_peers.map(String));
+dh.appendChild(_pt("Pairs Diaulos"));if(dia.pending)dh.appendChild(makeBadge("Réponse attendue","warn"));dp.appendChild(dh);
+dia.peers.slice(0,12).forEach((pr)=>{if(!pr||!pr.address)return;const ad=String(pr.address),iC=Number(pr.in_count||0),oC=Number(pr.out_count||0);dl.appendChild(makeBadge(ad+(pr.kind==="remote"?" [distant]":"")+" · "+iC+" in / "+oC+" out",pSet.has(ad)?"warn":""))});
+dp.appendChild(dl);drawer.appendChild(dp);
+}
 if(rec.note)drawer.appendChild(_d("notice","Note : "+rec.note));
 const ms=det.milestones||rec.milestones||{},sMode=String(det.session_mode||rec.session_mode||ms.session_mode||"cycle").toLowerCase();
 if(sMode==="continuous"&&Array.isArray(ms.phases)&&ms.phases.length&&typeof _renderContActivities==="function")drawer.appendChild(_renderContActivities(ms.phases,det.current_phase||rec.current_phase||"","",null,{ro:true,title:"Ventilation continue"}));
@@ -273,8 +298,9 @@ if(r.milestones&&Array.isArray(r.milestones.phases)&&r.milestones.phases.length)
 const ps=r.milestones.phases,pt=ps.reduce((s,x)=>s+(Number(x.tokens)||0),0);
 if(pt>0){const stp=_d("phase-strip");ps.forEach((ph,i)=>{const v=Number(ph.tokens)||0;if(!v)return;const sg=_d("phase-seg",null,{title:String(ph.label||ph.id)+" : "+fmtTokens(v)+(ph.active_share_pct!=null?" ("+Math.round(ph.active_share_pct)+"% dur.)":"")});sg.style.width=Math.max(4,Math.round((v/pt)*100))+"%";sg.style.backgroundColor="var(--g-c"+((i%4)+1)+")";stp.appendChild(sg)});card.appendChild(stp)}
 }
-const pills=_d("pill-list"),sMode=String(r.session_mode||(r.milestones&&r.milestones.session_mode)||"cycle").toLowerCase(),isArchCard=String(r.status||"archived").toLowerCase()!=="active";
+const pills=_d("pill-list"),sMode=String(r.session_mode||(r.milestones&&r.milestones.session_mode)||"cycle").toLowerCase(),isArchCard=String(r.status||"archived").toLowerCase()!=="active",dia=_diaInfo(r);
 if(sMode==="continuous")pills.appendChild(makeBadge("Session continue","info"));
+if(dia.total>0){pills.appendChild(makeBadge("Diaulos · "+fmtInt(dia.peers.length||1)+" pair(s)","info"));if(dia.pending)pills.appendChild(makeBadge("Réponse attendue","warn"))}
 if(r.primary_model)pills.appendChild(_s("badge badge-model",shortModelName(r.primary_model)||String(r.primary_model),{title:String(r.primary_model)}));
 if(r.agents!=null)pills.appendChild(_s("pill",fmtInt(r.agents)+" agent(s)"));
 if((Number(r.error_steps)||0)>0)pills.appendChild(makeBadge(r.error_steps+" erreur(s)","error"));
@@ -283,6 +309,7 @@ shares.sort((a,b)=>(Number(b[1])||0)-(Number(a[1])||0)).slice(0,2).forEach(([wsN
 if(pills.children.length)card.appendChild(pills);
 const st=_d("agent-stats");st.appendChild(_s("num","Tokens : "+fmtTokens(_recTot(r)),{title:"Utiles : "+fmtTokens(_recUseful(r))}));
 st.appendChild(_s("num","Cache : "+fmtPct(r.cache_hit_rate_pct||0)));st.appendChild(_s("num","Contexte : "+fmtTokens(maxCtx)));
+if(dia.total>0){st.appendChild(_s("num","Tours humain : "+fmtInt(dia.user_turns)));st.appendChild(_s("num","Échanges pairs : "+fmtInt(dia.total)+" ("+fmtInt(dia.in_c)+" in / "+fmtInt(dia.out_c)+" out)"))}
 const rW=_opt(r.wall_clock_s,r.lifespan_s),rD=_opt(r.active_s,r.duration_s,rW);
 if(Number(rD||0)>0||Number(rW||0)>0)st.appendChild(_s("num",fmtDurPair(rD,rW)));
 card.appendChild(st);
