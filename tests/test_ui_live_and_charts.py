@@ -538,9 +538,37 @@ state.metrics.audits = [
   renderMetricsUnifiedView(axBox);
   const axTxt = collectText(axBox);
   assert(axTxt.includes(expected), "axis " + ax + " renders " + expected);
-  assert(axTxt.includes("Comparateur d'Audits A vs B") && axTxt.includes("Modèles dominants") && axTxt.includes("-30 %"), "audit comparator A vs B rendered");
-  assert(findAll(axBox, (n) => n.className && n.className.includes("ab-row")).length >= 1, "audit comparator category diff bar rendered");
+  assert(!axTxt.includes("Comparateur d'Audits A vs B"), "Synthèse subtab excludes Audits comparator");
 });
+assert(findAll(makeNode("div"), () => false).length === 0, "sanity");
+const ovMetBox = makeNode("div");
+state.metrics.records = [
+  { conversation_id: "r1", total_tokens: 10000, llm_calls: 1, cache_hit_rate_pct: 50 },
+  { conversation_id: "r2", total_tokens: 50000, llm_calls: 20, cache_hit_rate_pct: 60 },
+  { conversation_id: "r3", total_tokens: 20000, llm_calls: 5, cache_hit_rate_pct: 70 }
+];
+renderMetricsUnifiedView(ovMetBox);
+const ovSubBar = findAll(ovMetBox, (n) => n.className === "subtabs")[0];
+const ovSubBtns = findAll(ovSubBar, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "metrics-sub");
+assert(ovSubBtns.map((b) => b.attrs["data-sub"]).join(",") === "sessions,overview,audits", "Historique renders 3 segmented subtabs Sessions, Synthèse, Audits");
+assert(!collectText(ovMetBox).includes("Moy. utiles / session"), "Synthèse drops duplicate Moy. utiles / session KPI");
+const ovSparks = findAll(ovMetBox, (n) => n.tagName === "POLYLINE");
+assert(ovSparks.length >= 2 && ovSparks[0].attrs.points === ovSparks[1].attrs.points, "Moy. tokens / session sparkline uses _recTot (same points as Tokens totaux)");
+
+state.metricsSub = "audits";
+state.auditCompareOpen = false;
+const audBox = makeNode("div");
+renderMetricsUnifiedView(audBox);
+const audTxt = collectText(audBox);
+assert(audTxt.includes("Comparateur d'Audits A vs B") && audTxt.includes("Modèles dominants") && audTxt.includes("-30 %"), "Audits subtab renders audit comparator A vs B");
+assert(findAll(audBox, (n) => n.className && n.className.includes("ab-row")).length >= 1, "audit comparator category diff bar rendered");
+const audFold = findAll(audBox, (n) => n.id === "g-audit-cmp-fold")[0];
+assert(audFold && audFold.tagName === "DETAILS" && !audFold.open && !audFold.getAttribute("open"), "audit comparator collapsed by default inside <details>");
+const audPinA = findAll(audBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "pin-audit-compare")[0];
+audPinA.listeners.click[0]();
+assert(state.auditCompareOpen === true, "pin-audit-compare opens audit comparator fold");
+state.auditCompareOpen = false;
+state.metrics.records = [];
 
 // Pure-DOM Markdown reader for auditData
 state.metricsSub = "overview";
@@ -638,7 +666,9 @@ assert(findAll(sessBox, (n) => n.className && n.className.includes("badge ok")).
 const drawer = findAll(sessBox, (n) => n.className === "slide-over")[0];
 const inspIdx = Array.from(drawer.children).findIndex((c) => c.id === "g-session-inspector");
 const treeIdx = Array.from(drawer.children).findIndex((c) => c.className && c.className.includes("tree-wrap"));
-assert(inspIdx >= 0 && treeIdx > inspIdx && drawer.children[inspIdx].style.position === "sticky", "sticky inspector precedes agent tree in slide-over");
+assert(inspIdx >= 0 && treeIdx > inspIdx && drawer.children[inspIdx].style.position !== "sticky" && !drawer.children[inspIdx].style.maxHeight, "non-sticky compact inspector precedes agent tree in slide-over");
+assert(findAll(sessBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "pin-compare").length === 4, "A/B pin-compare buttons shown when compareOpen=true");
+assert(findAll(sessBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "pin-compare").every((b) => Boolean(b.getAttribute("title") && b.getAttribute("aria-label"))), "A/B buttons expose explicit title and aria-label");
 const rstBtn = findAll(sessBox, (n) => n.id === "g-metrics-reset")[0];
 assert(rstBtn.className.includes("btn-primary"), "reset button highlighted when filters active");
 rstBtn.listeners.click[0]();
@@ -647,6 +677,12 @@ state.sessionTarget = "";
 state.sessionDetail = null;
 state.sessionEditOpen = false;
 state.compareOpen = false;
+const noCmpBox = makeNode("div");
+renderMetricsUnifiedView(noCmpBox);
+assert(findAll(noCmpBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "pin-compare").length === 0, "A/B buttons hidden outside Comparer mode");
+const purgeFooter = findAll(noCmpBox, (n) => n.tagName === "FOOTER")[0];
+assert(purgeFooter && findAll(purgeFooter, (n) => n.attrs && n.attrs["data-action"] === "open-metrics-purge").length === 1, "Vider les données isolated in footer outside filter bar");
+assert(findAll(noCmpBox, (n) => n.id === "g-metrics-project").length === 1 && findAll(purgeFooter, (n) => n.id === "g-metrics-project").length === 0, "filter bar separate from purge footer");
 
 // Architect: single <option selected>, ECOSYSTEM.md budget gauge, wave progress bar, quick filter #g-arch-q
 state.selectedAtelier = "/a2";
@@ -673,6 +709,50 @@ assert(findAll(archFltBox, (n) => n.tagName === "OPTION" && n.selected).length =
 assert(findAll(archFltBox, (n) => n.attrs && n.attrs["aria-label"] === "Budget ECOSYSTEM.md").length === 1, "ECOSYSTEM.md budget gauge rendered");
 assert(findAll(archFltBox, (n) => n.attrs && n.attrs["aria-label"] === "Avancement vague").length === 1, "wave progress bar rendered");
 assert(collectText(archFltBox).includes("Task W1") && !collectText(archFltBox).includes("Other"), "g-arch-q filters tasks");
+const archQInp = findAll(archFltBox, (n) => n.id === "g-arch-q")[0];
+assert(archQInp && archQInp.getAttribute("data-global-search") === "1", "g-arch-q wired to global '/' search");
+assert(findAll(archFltBox, (n) => n.className === "kbd-hint" && n.textContent === "/").length === 1, "g-arch-q shows '/' kbd hint");
+assert(findAll(archFltBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "nav-history" && !n.attrs["data-project"]).length === 0, "redundant Historique button removed from Projets header");
+
+state.architectSub = "projects";
+state.architectQ = "";
+state.architect.discovery_source = "architect_registry";
+state.architect.projects = [{ id: "gravity", name: "Gravity", path: "../gravity", role: "core", main_branch: "main", default_dev_branch: "dev", release_main: "0.3.0", installed_version: "0.3.0", wip_status: "clean", specs_count: 1, tasks_count: 2, audits_count: 1, card_bytes: 1200, card_uri: "file:///tmp/gravity.md" }];
+state.architect.specs = [{ filename: "s.md", title: "Spec UI", target_project: "gravity", status: "validated", status_code: "validated", date: "2026-11-26", size_bytes: 900, uri: "file:///tmp/s.md" }];
+const archProjBox = makeNode("div");
+renderArchitectView(archProjBox);
+const projCard = findAll(archProjBox, (n) => n.className && n.className.includes("agent-card"))[0];
+const projSurfaceTxt = collectText({ children: Array.from(projCard.children).filter((c) => c.tagName !== "DETAILS") });
+assert(!/main:|dev:|rel:|inst:|WIP:/.test(projSurfaceTxt) && projSurfaceTxt.includes("Dépôt propre"), "project card surface humanizes statuses without raw git/version pills");
+assert(findAll(projCard, (n) => n.tagName === "DETAILS").length === 1, "project card moves technical details into <details>");
+assert(!collectText(archProjBox).includes("source: architect_registry"), "Architect header humanizes discovery_source");
+
+state.architectSub = "specs";
+const archSpecsBox = makeNode("div");
+renderArchitectView(archSpecsBox);
+const specTblWrap = findAll(archSpecsBox, (n) => n.className && n.className.includes("tbl-responsive"))[0];
+assert(Boolean(specTblWrap), "Specs table uses .tbl-responsive");
+const specTds = findAll(specTblWrap, (n) => n.tagName === "TD");
+assert(specTds.length === 6 && specTds.every((td) => Boolean(td.getAttribute("data-label"))), "all Specs table <td> have data-label");
+
+// Overview: human labels without raw doctor:/ui:/home:/top_entries jargon, CTAs on warnings/empty states, responsive legacy table
+state.overview = {
+  doctor: { status: "ok", module_count: 1, valid_count: 1, legacy_count: 1, warnings: ["Alerte test"] },
+  registry_source: "registry",
+  warnings: [],
+  tabs: [{ id: "overview", kind: "core", label: "Système" }],
+  modules: [{ id: "core", display_name: "Core", valid: true, ui: { mode: "core" }, home_exists: true, version: "0.4.0" }],
+  legacy_homes: [{ name: "old", target_module: "core", path: "/tmp/old" }]
+};
+const ovHumanBox = makeNode("div");
+renderOverviewView(ovHumanBox);
+const ovHumanTxt = collectText(ovHumanBox);
+assert(!/doctor:|ui:core|home:ok|top_entries/.test(ovHumanTxt), "Système hides raw technical jargon from surface");
+assert(ovHumanTxt.includes("Système sain") && ovHumanTxt.includes("Interface intégrée") && ovHumanTxt.includes("Dossier prêt"), "Système displays clear French labels");
+assert(findAll(ovHumanBox, (n) => n.className && n.className.includes("notice") && findAll(n, (b) => b.tagName === "BUTTON" && b.attrs && b.attrs["data-action"] === "refresh").length >= 1).length >= 1, "Système warning includes clickable refresh CTA");
+const legWrap = findAll(ovHumanBox, (n) => n.className && n.className.includes("tbl-responsive"))[0];
+assert(Boolean(legWrap) && findAll(legWrap, (n) => n.tagName === "TD").every((td) => Boolean(td.getAttribute("data-label"))), "Système legacy table uses .tbl-responsive + data-label");
+assert(treeTxt.includes("utiles") && treeTxt.includes("outils") && !treeTxt.includes(" ut.") && !treeTxt.includes(" out."), "renderAgentTree replaces ut./out. abbreviations with full French labels");
 
 state.architect.available = false;
 state.selectedAtelier = "/missing-atelier";
@@ -680,6 +760,7 @@ const archInvBox = makeNode("div");
 renderArchitectView(archInvBox);
 const invOpts = findAll(archInvBox, (n) => n.tagName === "OPTION" && n.selected);
 assert(invOpts.length === 1 && invOpts[0].value === "/missing-atelier", "invalid atelier selected when !arch.available");
+assert(findAll(archInvBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "refresh").length >= 1, "Architect empty state renders refresh CTA");
 
 // Active duration primary + secondary discrete mural (>= 5s) + legacy fallback
 assert(fmtDurPair(60, 180) === "1 min (mural 3 min)", "fmtDurPair gap >= 5s");
@@ -879,11 +960,21 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertIn("fmtTimeHms", CHARTS_JS)
         self.assertIn("resolveWorkspaceKind", CHARTS_JS)
         self.assertIn("_kvList", CHARTS_JS)
+        self.assertIn("renderEmptyState", CHARTS_JS)
+        self.assertIn("renderNoticeWithCta", CHARTS_JS)
         self.assertIn("renderMetricsUnifiedView", METRICS_VIEWS_JS)
         self.assertIn("fmtDurPair", METRICS_VIEWS_JS)
         self.assertNotIn("*1000", METRICS_VIEWS_JS)
         self.assertNotIn("_wsKind", METRICS_VIEWS_JS)
+        self.assertNotIn("Moy. utiles / session", METRICS_VIEWS_JS)
+        self.assertNotIn('"sticky"', METRICS_VIEWS_JS)
+        self.assertIn("g-audit-cmp-fold", METRICS_VIEWS_JS)
+        self.assertIn("g-metrics-comparator", METRICS_VIEWS_JS)
         self.assertIn("_clearMetricsSlideState", METRICS_VIEWS_JS)
+        self.assertIn("tbl-responsive", VIEWS_JS)
+        self.assertIn("data-label", VIEWS_JS)
+        self.assertIn("data-global-search", VIEWS_JS)
+        self.assertNotIn("top_entries", VIEWS_JS.replace("info.top_entries", ""))
 
     def test_js_syntax_and_dom_renderers(self) -> None:
         node_bin = shutil.which("node")

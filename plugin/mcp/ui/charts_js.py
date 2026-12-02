@@ -25,6 +25,19 @@ return d<10?"à l'instant":(d<60?"il y a "+d+" s":(d<3600?"il y a "+Math.floor(d
 function fmtTimeHms(raw){const s=String(raw||""),m=s.match(/[T ](\d{2}:\d{2}:\d{2})/);return m?m[1]:fmtDate(raw)}
 function resolveWorkspaceKind(ws,k){return String(k||(/-(workshop|studio)$/.test(String(ws||"").toLowerCase())?"atelier":"code")).toLowerCase()}
 function _kvList(pairs){const kv=el("div","kv-grid");(Array.isArray(pairs)?pairs:[]).forEach(([k,v])=>{kv.appendChild(el("div","kv-k",k));kv.appendChild(el("div","mono",v))});return kv}
+function _mkCtas(c){
+const xs=c===1?[["Rafraîchir","refresh"]]:(c===2?[["Rafraîchir","refresh","btn-primary"]]:(Array.isArray(c)?c:(c?[c]:[]))),r=el("div","actions-row");
+xs.forEach((x)=>{if(x){const[l,a,k,at]=Array.isArray(x)?x:[x.label,x.action,x.cls,x.attrs];if(l&&a)r.appendChild(_vb(l,a,at,k))}});
+return r.children.length?r:null;
+}
+function renderEmptyState(msg,ctas){
+const w=el("div","empty");w.appendChild(el("div",null,String(msg||"Aucune donnée.")));
+const r=_mkCtas(ctas);if(r){r.style.justifyContent="center";r.style.marginTop="8px";w.appendChild(r)}return w;
+}
+function renderNoticeWithCta(msg,tone,ctas){
+const w=el("div","notice"+(tone?" "+tone:"")),row=el("div","panel-head"),r=_mkCtas(ctas);
+row.appendChild(el("span",null,String(msg||"")));if(r)row.appendChild(r);w.appendChild(row);return w;
+}
 function renderWorkspaceKindBadge(k){const a=String(k||"").toLowerCase()==="atelier";return makeBadge(a?"Atelier":"Code",a?"atelier":"code")}
 function renderStatusBadge(st){const m={active:["Actif","ok"],waiting:["En attente","warn"],error:["Erreur","error"],interrupted:["Interrompu","warn"]}[String(st||"done").toLowerCase()];return makeBadge(m?m[0]:"Terminé",m?m[1]:"")}
 function resolveAgentModel(ag){
@@ -171,7 +184,7 @@ function renderAgentTree(agents,opts){
 const o=opts||{},tree=o.tree||buildAgentHierarchy(agents,o),wrap=el("div","tree-wrap");
 if(!tree.roots.length){wrap.appendChild(el("div","empty",o.emptyLabel||"Aucun agent détecté."));return wrap}
 const flt=o.filter||filterAgentHierarchy(tree,o.phaseFilter,o.searchQuery);
-if(!flt.keepKeys.size){wrap.appendChild(el("div","empty","Aucun agent ne correspond au filtre."));return wrap}
+if(!flt.keepKeys.size){wrap.appendChild(el("div","empty","Aucun agent trouvé."));return wrap}
 const col=o.collapsedIds||{},isCol=(k)=>(col instanceof Set?col.has(k):Boolean(col[k])),selId=String(o.selectedId||""),selAct=o.selectAction||"select-live-agent",togAct=o.toggleAction||"toggle-live-tree";
 const countDesc=(n)=>n.children.reduce((s,c)=>(flt.keepKeys.has(c.key)?s+1+countDesc(c):s),0);
 const addN=(n,isRoot)=>{
@@ -181,7 +194,7 @@ const isSel=selId===n.key||(ag.id&&selId===String(ag.id))||(ag.conversation_id&&
 const visKids=n.children.filter((c)=>flt.keepKeys.has(c.key)),collapsed=visKids.length>0&&isCol(n.key)&&!flt.hasFilter;
 const isDim=flt.hasFilter&&!flt.directMatch.has(n.key),branch=el("div",isRoot?"tree-root":"tree-branch"),item=el("div","tree-item");
 if(visKids.length){
-const tog=el("button","tree-toggle",collapsed?"▸":"▾",{type:"button","data-action":togAct,"data-agent-id":n.key,"aria-expanded":collapsed?"false":"true",title:collapsed?"Déplier les sous-agents":"Replier les sous-agents"});
+const tog=el("button","tree-toggle",collapsed?"▸":"▾",{type:"button","data-action":togAct,"data-agent-id":n.key,"aria-expanded":collapsed?"false":"true",title:collapsed?"Déplier":"Replier"});
 if(typeof o.onToggle==="function")tog.addEventListener("click",(ev)=>{if(ev&&ev.stopPropagation)ev.stopPropagation();o.onToggle(n.key)});
 item.appendChild(tog);
 }
@@ -201,9 +214,9 @@ main.appendChild(head);
 const meta=el("div","tree-meta"),useful=Number(ag.useful_tokens||0)||((Number(ag.input_tokens)||0)+(Number(ag.output_tokens)||0));
 if(ag.phase)meta.appendChild(el("span","mono",String(ag.phase)));
 if(ag.workspace)meta.appendChild(el("span","mono",String(ag.workspace)));
-if(useful>0)meta.appendChild(el("span","mono num",fmtTokens(useful)+" ut."));
-const ctx=Number(ag.context_tokens||ag.max_context_tokens||0);if(ctx>0)meta.appendChild(el("span","mono num","Ctx "+fmtTokens(ctx)));
-meta.appendChild(el("span","mono num",fmtInt(ag.llm_calls||0)+" LLM · "+fmtInt(resolveAgentToolCalls(ag))+" out."));
+if(useful>0)meta.appendChild(el("span","mono num",fmtTokens(useful)+" utiles"));
+const ctx=Number(ag.context_tokens||ag.max_context_tokens||0);if(ctx>0)meta.appendChild(el("span","mono num","Contexte "+fmtTokens(ctx)));
+meta.appendChild(el("span","mono num",fmtInt(ag.llm_calls||0)+" LLM · "+fmtInt(resolveAgentToolCalls(ag))+" outils"));
 if(ag.task_title)meta.appendChild(el("span","preview-text",String(ag.task_title)));
 main.appendChild(meta);ind.appendChild(main);row.appendChild(ind);row.appendChild(renderTimelineBar({...ag,startMs:n.startMs,endMs:n.endMs},tree));
 item.appendChild(row);branch.appendChild(item);
