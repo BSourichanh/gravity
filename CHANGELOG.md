@@ -6,6 +6,10 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 ## [Unreleased]
 
 ### Added
+- **[TASK-UX-20] API/MCP `purge`, invalidation cache SPI Live & filtrage watermark (`SPEC-UX-08`) :**
+  - `plugin/dashboard/api.py`, `plugin/mcp/tools_schema.py`, `plugin/mcp/server.py` : ajout de l'action `"purge"` sur l'outil MCP existant `gravity_metrics_action` (`0` nouvel outil MCP), validation stricte *fail-closed* de `scope` (`"all"`, `"history"`, `"pending"`, `"ignored"`) et `confirm=True` sans exiger `target`, et invalidation ciblée `invalidate_spi_view_cache("metrics")` après toute mutation réussie.
+  - `plugin/dashboard/providers/live_provider.py`, `plugin/dashboard/providers/live_sessions.py` : ajout de `invalidate_spi_view_cache`, surveillance de `data/history.jsonl` dans le watch token `metrics` (`_dir_json_token`/`_invoke_spi_cached`), extraction de `cleared_before_epoch` et `suppressed_cids` depuis `SPI-1` (`metrics --view live-meta`), et filtrage des `recent_roots`/`archived_roots` tout en préservant `active_captures`, les sessions post-purge et la sélection explicite.
+  - `tests/test_metrics_purge_api.py` : couverture unitaire de la validation `purge`, du schéma/serveur MCP, de l'invalidation ciblée du cache SPI, du watch token `data/history.jsonl` et du filtrage watermark Live.
 - **[TASK-MET-06] UI Durée Active & Mural Secondaire (`SPEC-MET-07`) :**
   - `plugin/mcp/ui/charts_js.py` : priorisation `active_s -> duration_s -> lifespan_s` dans `_agDur`, ajout du helper compact `fmtDurPair(act, wall)` (mural discret si écart `>= 5s`) et tooltip Gantt `"Actif : X · Mural : Y"` dans `renderTimelineBar` (positionnement `started_at`/`last_ts` conservé).
   - `plugin/mcp/ui/live_views_js.py` : affichage `fmtDurPair(_agDur(ag), ag.lifespan_s)` dans `_renderLiveInspector`, KPI `"Durée"` priorisant `active_s` avec sous-titre `mural` discret si écart `>= 5s`, et micro-factorisation via les helpers `VIEWS_JS` maintenant le bundle HTML sous `135 000 B`.

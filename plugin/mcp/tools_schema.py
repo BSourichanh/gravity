@@ -183,7 +183,7 @@ def build_tool_definitions(valid_views: Sequence[str], app_uri: str) -> list[dic
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["record", "update", "update-meta", "ignore", "unignore", "remove"],
+                        "enum": ["record", "update", "update-meta", "ignore", "unignore", "remove", "purge"],
                         "description": "Action CLI à exécuter.",
                     },
                     "conversation_id": {
@@ -225,6 +225,15 @@ def build_tool_definitions(valid_views: Sequence[str], app_uri: str) -> list[dic
                     "purge_reports": {
                         "type": "boolean",
                         "description": "Supprimer les rapports associés lors de remove.",
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["all", "history", "pending", "ignored"],
+                        "description": "Portée de purge pour action='purge'.",
+                    },
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Confirmation explicite requise (true) pour action='purge'.",
                     },
                 },
                 "required": ["action"],

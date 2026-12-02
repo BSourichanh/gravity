@@ -250,9 +250,32 @@ def _resolve_after_step(cid: str, recent_arch_by_cid: dict[str, dict[str, Any]],
     return max(steps) if steps else None
 
 
+def _is_explicit_cid(cid: str, q_cid: str) -> bool:
+    return bool(q_cid and cid.lower().startswith(q_cid))
+
+
+def _is_session_masked(
+    cid: str,
+    mtime_ns: int,
+    *,
+    active_captures: dict[str, Any],
+    q_cid: str,
+    cleared_before_epoch: Optional[float],
+    suppressed_map: dict[str, float],
+) -> bool:
+    if cid in active_captures or _is_explicit_cid(cid, q_cid):
+        return False
+    epoch_s = mtime_ns / 1e9
+    if cleared_before_epoch is not None and epoch_s <= cleared_before_epoch:
+        return True
+    sup_cutoff = suppressed_map.get(cid)
+    return sup_cutoff is not None and epoch_s <= sup_cutoff
+
+
 def discover_brain_sessions(
     brain_root: Path, active_captures: dict[str, Any], session_meta: dict[str, Any], archived_map: dict[str, tuple[str, Optional[float]]], *,
     recent_archived: Sequence[dict[str, Any]] = (), recorded_by_cid: Optional[dict[str, Any]] = None, explicit_cid: str = "",
+    cleared_before_epoch: Optional[float] = None, suppressed_cids: Optional[dict[str, float]] = None,
     read_json_fn: Optional[Callable[[Path], Any]] = None,
     collect_wf_file_fn: Optional[Callable[[Path, str, bool], dict[str, dict[str, Any]]]] = None,
     collect_transcript_wf_fn: Optional[Callable[[Path, str], frozenset[str]]] = None,
@@ -261,6 +284,12 @@ def discover_brain_sessions(
 ) -> tuple[list[dict[str, Any]], Optional[dict[str, Any]]]:
     """Discover Brain root sessions, prioritizing Gravity signals (<6h), multi-agents (<=48h), and collision archives."""
     q_cid, cur_now = explicit_cid.strip().lower(), (float(now_s) if now_s is not None else datetime.now(timezone.utc).timestamp())
+    cbe = float(cleared_before_epoch) if isinstance(cleared_before_epoch, (int, float)) and not isinstance(cleared_before_epoch, bool) else None
+    sup_map: dict[str, float] = {
+        str(k).strip(): float(v)
+        for k, v in (suppressed_cids or {}).items()
+        if str(k).strip() and isinstance(v, (int, float)) and not isinstance(v, bool)
+    } if isinstance(suppressed_cids, dict) else {}
     rjson = read_json_fn or _default_read_json
     raw_recent_arch_entries = [e for e in recent_archived if isinstance(e, dict) and str(e.get("conversation_id") or "").strip()]
     raw_recent_arch_cids = {str(e["conversation_id"]).strip() for e in raw_recent_arch_entries}
@@ -339,15 +368,32 @@ def discover_brain_sessions(
     candidates_by_cid = {r["cid"]: r for r in roots}
     active_roots = [{**r, "category": "active", "archive_only": False, "session_key": r["cid"]} for r in roots if not r["archived"] and r["cid"] in active_captures]
     recent_roots = sorted(
-        [{**r, "category": "recent", "archive_only": False, "session_key": r["cid"]} for r in roots if not r["archived"] and r["cid"] not in active_captures and r["mtime_ns"] > 0 and ((cur_now - (r["mtime_ns"] / 1e9)) <= LIVE_RECENT_WINDOW_S or (r.get("has_multi_agent") and (cur_now - (r["mtime_ns"] / 1e9)) <= LIVE_GRAVITY_RECENT_WINDOW_S))],
+        [
+            {**r, "category": "recent", "archive_only": False, "session_key": r["cid"]}
+            for r in roots
+            if not r["archived"]
+            and r["cid"] not in active_captures
+            and r["mtime_ns"] > 0
+            and ((cur_now - (r["mtime_ns"] / 1e9)) <= LIVE_RECENT_WINDOW_S or (r.get("has_multi_agent") and (cur_now - (r["mtime_ns"] / 1e9)) <= LIVE_GRAVITY_RECENT_WINDOW_S))
+            and not _is_session_masked(r["cid"], int(r["mtime_ns"]), active_captures=active_captures, q_cid=q_cid, cleared_before_epoch=cbe, suppressed_map=sup_map)
+        ],
         key=lambda r: ((0 if (r.get("has_multi_agent") or r["cid"] in session_meta) else 1) if (cur_now - (r["mtime_ns"] / 1e9)) <= LIVE_RECENT_WINDOW_S else 2, -int(r["mtime_ns"]), r["cid"]),
     )
     seen_live = {r["cid"] for r in active_roots} | {r["cid"] for r in recent_roots}
-    archived_roots = [{**r, "category": "archived", "archive_only": False, "session_key": r["cid"]} for r in roots if r["archived"] and r["cid"] not in seen_live and (r["cid"] in recent_arch_cids or (r["mtime_ns"] > 0 and (cur_now - (r["mtime_ns"] / 1e9)) <= LIVE_RECENT_WINDOW_S))]
+    archived_roots = [
+        {**r, "category": "archived", "archive_only": False, "session_key": r["cid"]}
+        for r in roots
+        if r["archived"]
+        and r["cid"] not in seen_live
+        and (r["cid"] not in sup_map or _is_explicit_cid(r["cid"], q_cid))
+        and (r["cid"] in recent_arch_cids or (r["mtime_ns"] > 0 and (cur_now - (r["mtime_ns"] / 1e9)) <= LIVE_RECENT_WINDOW_S))
+    ]
     seen_arch, seen_keys = {r["cid"] for r in archived_roots}, {str(r["session_key"]) for r in archived_roots}
     for entry in recent_arch_entries:
         rcid, slug = str(entry["conversation_id"]).strip(), str(entry.get("detail_slug") or "").strip()
         if rcid in child_cids:
+            continue
+        if rcid in sup_map and not _is_explicit_cid(rcid, q_cid):
             continue
         if rcid in seen_live:
             if slug and slug != rcid and slug not in seen_keys:

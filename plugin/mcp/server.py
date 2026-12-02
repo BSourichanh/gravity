@@ -433,6 +433,8 @@ def _handle_metrics_action(args: dict[str, Any], ctx: dict[str, Any]) -> dict[st
         workspace=str(args.get("workspace") or ""),
         full=bool(args.get("full", False)),
         purge_reports=True if args.get("purge_reports") is None else bool(args.get("purge_reports")),
+        scope=str(args.get("scope") or "").strip().lower(),
+        confirm=args.get("confirm") is True,
         gravity_home=ctx.get("gravity_home"),
         plugin_roots=ctx.get("plugin_roots"),
         home_dir=ctx.get("home_dir"),

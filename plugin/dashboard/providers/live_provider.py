@@ -64,6 +64,17 @@ def reset_live_cache() -> None:
             _CACHE_STATS[k] = 0
 
 
+def invalidate_spi_view_cache(mod_id: str = "") -> None:
+    """Invalidate cached SPI view entries (all or filtered by module id)."""
+    clean_mod = str(mod_id or "").strip()
+    with _CACHE_LOCK:
+        if not clean_mod:
+            _SPI_VIEW_CACHE.clear()
+            return
+        for k in [k for k in _SPI_VIEW_CACHE if k and k[0] == clean_mod]:
+            _SPI_VIEW_CACHE.pop(k, None)
+
+
 def get_live_cache_stats() -> dict[str, int]:
     """Return a copy of incremental read counters."""
     return dict(_CACHE_STATS)
@@ -409,7 +420,7 @@ def _read_first_transcript_ts(brain_root: Path, cid: str) -> str:
     return ts
 
 
-def _dir_json_token(base_dir: Optional[Path], *, nested_subdir: str = "") -> Any:
+def _dir_json_token(base_dir: Optional[Path], *, nested_subdir: str = "", extra_files: Sequence[str] = ()) -> Any:
     if base_dir is None or is_symlink_or_junction(base_dir) or not base_dir.is_dir():
         return ()
     try:
@@ -418,6 +429,10 @@ def _dir_json_token(base_dir: Optional[Path], *, nested_subdir: str = "") -> Any
             for d in sorted(sub.iterdir(), key=lambda x: x.name):
                 if d.is_dir() and not is_symlink_or_junction(d):
                     tokens.extend((f"{d.name}/{p.name}", stat_token(p)) for p in sorted(d.iterdir(), key=lambda x: x.name) if p.suffix == ".json" and not is_symlink_or_junction(p))
+        for rel in extra_files:
+            rel_p = base_dir / rel
+            if not is_symlink_or_junction(rel_p.parent) and not is_symlink_or_junction(rel_p):
+                tokens.append((rel, stat_token(rel_p)))
     except OSError:
         return ()
     return tuple(tokens)
@@ -426,9 +441,10 @@ def _dir_json_token(base_dir: Optional[Path], *, nested_subdir: str = "") -> Any
 def _invoke_spi_cached(
     mod_id: str, *, view: str, params: Optional[dict[str, Any]] = None, ctx: Optional[dict[str, Any]] = None,
     eff_gravity: Optional[Path], eff_roots: Optional[Sequence[Path]], home_dir: Optional[Path], watch_dir: Optional[Path], nested_subdir: str = "",
+    extra_files: Sequence[str] = (),
 ) -> dict[str, Any]:
     key = (mod_id, view, json.dumps(params or {}, sort_keys=True), json.dumps({k: str(v) if isinstance(v, Path) else v for k, v in (ctx or {}).items()}, sort_keys=True), str(eff_gravity or ""), tuple(str(r) for r in eff_roots) if eff_roots is not None else None, str(home_dir or ""))
-    now_mono, dir_tok = time.monotonic(), _dir_json_token(watch_dir, nested_subdir=nested_subdir)
+    now_mono, dir_tok = time.monotonic(), _dir_json_token(watch_dir, nested_subdir=nested_subdir, extra_files=extra_files)
     with _CACHE_LOCK:
         if (cached := _SPI_VIEW_CACHE.get(key)) is not None and cached[3] == dir_tok and (now_mono - cached[2]) < SPI_VIEW_CACHE_TTL_S:
             return cached[1]
@@ -486,9 +502,11 @@ def _has_gravity_cmd_cached(path: Path) -> bool:
 def _discover_brain_sessions(
     brain_root: Path, active_captures: dict[str, Any], session_meta: dict[str, Any], archived_map: dict[str, tuple[str, Optional[float]]], *,
     recent_archived: Sequence[dict[str, Any]] = (), recorded_by_cid: Optional[dict[str, Any]] = None, explicit_cid: str = "",
+    cleared_before_epoch: Optional[float] = None, suppressed_cids: Optional[dict[str, float]] = None,
 ) -> tuple[list[dict[str, Any]], Optional[dict[str, Any]]]:
     return discover_brain_sessions(
         brain_root, active_captures, session_meta, archived_map, recent_archived=recent_archived, recorded_by_cid=recorded_by_cid, explicit_cid=explicit_cid,
+        cleared_before_epoch=cleared_before_epoch, suppressed_cids=suppressed_cids,
         read_json_fn=_read_json_cached, collect_wf_file_fn=lambda p, pcid, is_msg: _collect_wf_children_from_file(p, pcid, is_msg_json=is_msg),
         collect_transcript_wf_fn=_collect_wf_children_from_transcript, has_gravity_cmd_fn=_has_gravity_cmd_cached,
         first_ts_fn=lambda c: _read_first_transcript_ts(brain_root, c), now_s=datetime.now(timezone.utc).timestamp(),
@@ -533,14 +551,22 @@ def get_live_session_state(
     b_dir = _resolve_brain_dir(brain_dir, home_dir)
     m_ctx = {"metrics_home": metrics_home} if metrics_home is not None else None
     m_watch = Path(metrics_home).expanduser().resolve() if metrics_home is not None else ((eff_gravity / "metrics") if eff_gravity is not None else None)
-    meta_res = _invoke_spi_cached("metrics", view="live-meta", ctx=m_ctx, eff_gravity=eff_gravity, eff_roots=eff_roots, home_dir=home_dir, watch_dir=m_watch)
+    meta_res = _invoke_spi_cached("metrics", view="live-meta", ctx=m_ctx, eff_gravity=eff_gravity, eff_roots=eff_roots, home_dir=home_dir, watch_dir=m_watch, extra_files=("data/history.jsonl",))
     ok_meta = isinstance(meta_res, dict) and not meta_res.get("spi_fallback") and meta_res.get("ok") is not False and not meta_res.get("error")
     _mget = lambda k, tp, d: meta_res.get(k) if ok_meta and isinstance(meta_res.get(k), tp) else d
     active_captures, session_meta, recorded_by_cid, recent_archived = _mget("active_captures", dict, {}), _mget("session_meta", dict, {}), _mget("recorded_by_cid", dict, {}), _mget("recent_archived", list, [])
+    raw_cbe = meta_res.get("cleared_before_epoch") if ok_meta else None
+    cleared_before_epoch: Optional[float] = float(raw_cbe) if isinstance(raw_cbe, (int, float)) and not isinstance(raw_cbe, bool) else None
+    raw_sup = _mget("suppressed_cids", dict, {})
+    suppressed_cids: dict[str, float] = {str(k).strip(): float(v) for k, v in raw_sup.items() if str(k).strip() and isinstance(v, (int, float)) and not isinstance(v, bool)}
     live_meta_sig = str(meta_res.get("signature") or "") if ok_meta else ""
     archived_map, archived_sig_tokens = _load_archived_status_ro(gravity_home=eff_gravity, recorded_by_cid=recorded_by_cid, recent_archived=recent_archived)
     q_cid = session_id.strip().lower()
-    roots, selected = _discover_brain_sessions(b_dir, active_captures, session_meta, archived_map, recent_archived=recent_archived, recorded_by_cid=recorded_by_cid, explicit_cid=q_cid)
+    roots, selected = _discover_brain_sessions(
+        b_dir, active_captures, session_meta, archived_map,
+        recent_archived=recent_archived, recorded_by_cid=recorded_by_cid, explicit_cid=q_cid,
+        cleared_before_epoch=cleared_before_epoch, suppressed_cids=suppressed_cids,
+    )
 
     detail_res, extra_warnings = None, []
     if (q_cid and selected is None) or (selected is not None and selected.get("archive_only")):
@@ -601,7 +627,7 @@ def get_live_session_state(
     is_live_active = selected is not None and not selected.get("archived") and not selected.get("archive_only") and (sel_cid_str in active_captures or wf_slim["is_active"] or (int(selected.get("mtime_ns") or 0) > 0 and (now_s - (int(selected["mtime_ns"]) / 1e9)) <= eff_win_s))
     sig_parts: list[Any] = [
         str(b_dir), q_cid, sel_cid_str, sel_key_str, bool(full_conversation), window_start_step, window_started_at,
-        bool(selected and selected.get("archive_only")), bool(include_events), live_meta_sig, archived_sig_tokens,
+        bool(selected and selected.get("archive_only")), bool(include_events), live_meta_sig, cleared_before_epoch, sorted(suppressed_cids.items()), archived_sig_tokens,
         wf_state.get("signature", ""), wf_state.get("stage", ""), progress_info["label"], json.dumps(wf_state.get("nodes") or {}, sort_keys=True),
         json.dumps(architect_state or {}, sort_keys=True) if architect_state else "", "phases_v2", int(now_s // 60) if is_live_active else None,
         [(r["cid"], r.get("session_key") or r["cid"], r["mtime_ns"], bool(r.get("archived")), bool(r.get("archive_only"))) for r in roots],
@@ -702,4 +728,4 @@ def get_live_session_state(
     return enforce_payload_budget(payload, ("recent_events", "agents", "sessions"), max_bytes=MAX_PAYLOAD_BYTES)
 
 
-__all__ = ["LIVE_GRAVITY_RECENT_WINDOW_S", "LIVE_RECENT_WINDOW_S", "MAX_AGENT_EVENTS", "MAX_BOARD_EVENTS", "MAX_CACHE_ENTRIES", "MAX_PAYLOAD_BYTES", "MAX_RECENT_EVENTS", "MAX_ROOT_SESSIONS", "get_live_cache_stats", "get_live_session_state", "reset_live_cache"]
+__all__ = ["LIVE_GRAVITY_RECENT_WINDOW_S", "LIVE_RECENT_WINDOW_S", "MAX_AGENT_EVENTS", "MAX_BOARD_EVENTS", "MAX_CACHE_ENTRIES", "MAX_PAYLOAD_BYTES", "MAX_RECENT_EVENTS", "MAX_ROOT_SESSIONS", "get_live_cache_stats", "get_live_session_state", "invalidate_spi_view_cache", "reset_live_cache"]

@@ -10,6 +10,7 @@ from _shared.path_safety import validate_rel_member_path
 from dashboard.providers import normalize_plugin_roots
 from dashboard.providers.core_provider import get_overview
 from dashboard.providers.generic_provider import get_module_info
+from dashboard.providers.live_provider import invalidate_spi_view_cache
 from dashboard.providers.spi import invoke_dashboard_provider
 
 ALLOWED_METRICS_ACTIONS: tuple[str, ...] = (
@@ -19,6 +20,13 @@ ALLOWED_METRICS_ACTIONS: tuple[str, ...] = (
     "ignore",
     "unignore",
     "remove",
+    "purge",
+)
+ALLOWED_PURGE_SCOPES: tuple[str, ...] = (
+    "all",
+    "history",
+    "pending",
+    "ignored",
 )
 _SAFE_TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$")
 
@@ -145,6 +153,8 @@ def run_metrics_cli_action(
     workspace: str = "",
     full: bool = False,
     purge_reports: bool = True,
+    scope: str = "",
+    confirm: bool = False,
     gravity_home: Optional[Path] = None,
     metrics_home: Optional[Path] = None,
     brain_dir: Optional[Path] = None,
@@ -159,26 +169,31 @@ def run_metrics_cli_action(
         msg = f"Unsupported metrics action: {action!r}."
         return {"ok": False, "action": clean_action, "error": msg, "message": msg}
 
-    clean_target = ""
-    first_non_empty = ""
-    for cand in (target, conversation_id, slug):
-        s = str(cand or "").strip()
-        if not s:
-            continue
-        if not first_non_empty:
-            first_non_empty = s
-        if _SAFE_TARGET_RE.match(s):
-            clean_target = s
-            break
-    if not clean_target:
-        msg = f"Invalid metrics target identifier: {first_non_empty!r}."
-        return {"ok": False, "action": clean_action, "error": msg, "message": msg}
-
-    eff_roots = normalize_plugin_roots(plugin_roots, plugins_dir)
-    return invoke_dashboard_provider(
-        "metrics",
-        action=clean_action,
-        params={
+    if clean_action == "purge":
+        clean_scope = str(scope or "").strip().lower()
+        if clean_scope not in ALLOWED_PURGE_SCOPES:
+            msg = f"Invalid purge scope: {scope!r}."
+            return {"ok": False, "action": clean_action, "error": msg, "message": msg}
+        if confirm is not True:
+            msg = "Purge action requires explicit confirm=True."
+            return {"ok": False, "action": clean_action, "error": msg, "message": msg}
+        params: dict[str, Any] = {"scope": clean_scope, "confirm": True}
+    else:
+        clean_target = ""
+        first_non_empty = ""
+        for cand in (target, conversation_id, slug):
+            s = str(cand or "").strip()
+            if not s:
+                continue
+            if not first_non_empty:
+                first_non_empty = s
+            if _SAFE_TARGET_RE.match(s):
+                clean_target = s
+                break
+        if not clean_target:
+            msg = f"Invalid metrics target identifier: {first_non_empty!r}."
+            return {"ok": False, "action": clean_action, "error": msg, "message": msg}
+        params = {
             "target": clean_target,
             "conversation_id": str(conversation_id or "").strip(),
             "slug": str(slug or "").strip(),
@@ -189,12 +204,21 @@ def run_metrics_cli_action(
             "workspace": str(workspace or ""),
             "full": bool(full),
             "purge_reports": bool(purge_reports),
-        },
+        }
+
+    eff_roots = normalize_plugin_roots(plugin_roots, plugins_dir)
+    res = invoke_dashboard_provider(
+        "metrics",
+        action=clean_action,
+        params=params,
         ctx={"metrics_home": metrics_home, "brain_dir": brain_dir},
         gravity_home=gravity_home,
         plugin_roots=eff_roots,
         home_dir=home_dir,
     )
+    if isinstance(res, dict) and res.get("ok") is True:
+        invalidate_spi_view_cache("metrics")
+    return res
 
 
 def read_metrics_audit(
@@ -480,6 +504,7 @@ def build_initial_summary(
 
 __all__ = [
     "ALLOWED_METRICS_ACTIONS",
+    "ALLOWED_PURGE_SCOPES",
     "build_initial_summary",
     "get_architect_state",
     "get_live_session_state",
