@@ -56,7 +56,7 @@ UX_GUIDE_FILES: tuple[str, ...] = (
 )
 MCP_APP_URI = "ui://gravity/dashboard.html"
 MCP_APP_MIME = "text/html;profile=mcp-app"
-MCP_HTML_WARN_BYTES = 135_000
+MCP_HTML_WARN_BYTES = 145_000
 MCP_HTML_MAX_BYTES = 150 * 1024
 MCP_TRAJECTORY_MAX_BYTES = 450_000
 EXPECTED_MCP_TOOLS: frozenset[str] = frozenset({

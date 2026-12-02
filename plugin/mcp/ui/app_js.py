@@ -211,17 +211,38 @@ if(act==="purge"||act==="remove"){
 _clearSel();state.live=null;
 if(act==="purge"||(state.liveUi.selectedSessionId&&(state.liveUi.selectedSessionId===params.target||state.liveUi.selectedSessionId===params.conversation_id)))_resetLiveUi("");
 }else if(act==="ignore")_clearSel();
+else if(act==="reopen"){const cid=(sc&&sc.conversation_id)||params.conversation_id||params.target||"";_clearSel();_resetLiveUi(cid);state.activeTab=resolveInitialTab("live");renderHeader()}
 else if(act==="update-meta"){state.sessionEditOpen=false;const ns=(sc&&((sc.record&&sc.record.detail_slug)||sc.detail_slug))||"";if(ns)state.sessionTarget=ns}
 showToast((sc&&sc.message)||"Action exécutée.",false);await loadMetricsState(false,false);
-if(act==="purge"||act==="remove"||getActiveTabObj().kind==="live")await loadLiveSession(false);
+if(act==="purge"||act==="remove"||act==="reopen"||getActiveTabObj().kind==="live")await loadLiveSession(false);
 else if(state.sessionTarget&&(act==="update"||act==="update-meta"))await openSessionDetail(state.sessionTarget);
 }
 }catch(err){showToast("Action Historique : "+err.message,true)}finally{state.metricsActionInFlight=false;state.liveUi.actionInFlight=false;renderActiveView();if(!state.slideOver)renderSlideOver()}
 }
+function _copyText(txt){
+const s=String(txt||"");if(!s)return;
+const ok=()=>showToast("Chemin copié.",false);
+if(typeof navigator!=="undefined"&&navigator.clipboard&&typeof navigator.clipboard.writeText==="function")navigator.clipboard.writeText(s).then(ok,()=>showToast("Chemin : "+s,false));
+else showToast("Chemin : "+s,false);
+}
 async function openMarkdownFile(uri){
 if(!uri){showToast("Fichier Markdown introuvable.",true);return}
-try{const res=await sendRequest("com.google.antigravity/toggle-aux-pane",{tabType:"fileView",uri});if(res&&res.isError)showToast("Ouverture fichier refusée par l'hôte.",false)}
-catch(_){showToast("Ouverture .md indisponible sur cette surface.",false)}
+try{const res=await sendRequest("com.google.antigravity/toggle-aux-pane",{tabType:"fileView",uri});if(res&&!res.isError)return}catch(_){}
+if(!state.hostCaps.serverTools){showToast("Ouverture .md indisponible sur cette surface.",false);return}
+try{
+const res=await callServerTool("gravity_read_markdown_file",{uri}),sc=extractStructured(res);
+if((res&&res.isError)||!sc||!sc.found){showToast((sc&&sc.error)||(res&&res.content&&res.content[0]&&res.content[0].text)||"Ouverture fichier refusée par l'hôte.",true);return}
+const fp=String(sc.path||uri);
+state.slideOver={title:String(sc.title||"Fichier Markdown"),render:(p)=>{
+const bar=el("div","actions-row");bar.appendChild(el("span","mono md-path",fp));
+bar.appendChild(el("button","btn btn-sm","Copier le chemin",{type:"button","data-action":"copy-path","data-path":fp}));
+p.appendChild(bar);
+if(sc.truncated)p.appendChild(el("div","notice warn","Contenu tronqué à 128 Ko."));
+const body=typeof _renderAuditMd==="function"?_renderAuditMd(sc.content||""):el("pre","notice mono",String(sc.content||""));
+body.className=(body.className?body.className+" ":"")+"md-preview";p.appendChild(body);
+}};
+renderSlideOver();
+}catch(err){showToast("Ouverture .md : "+err.message,true)}
 }
 function renderMetricsBodyOrFull(){const b=byId("g-metrics-content");if(b&&typeof renderMetricsContent==="function"){const s=captureFocusAndScroll();clearNode(b);renderMetricsContent(b);restoreFocusAndScroll(s)}else renderActiveView()}
 function ensureActiveTabLoaded(f){
@@ -393,6 +414,7 @@ const CLICK_HANDLERS={
 "read-audit":(t)=>openAuditReader(attr(t,"data-audit-id")),
 "close-audit-reader":()=>{state.auditTarget="";state.auditData=null;renderMetricsBodyOrFull()},
 "open-file":(t)=>openMarkdownFile(attr(t,"data-uri")),
+"copy-path":(t)=>_copyText(attr(t,"data-path")),
 "architect-sub":(t)=>{state.architectSub=attr(t,"data-sub")||"projects";renderActiveView()}
 };
 document.addEventListener("click",(ev)=>{const t=ev.target&&ev.target.closest?ev.target.closest("[data-action]"):null;if(t){const fn=CLICK_HANDLERS[attr(t,"data-action")];if(fn)fn(t,ev)}});

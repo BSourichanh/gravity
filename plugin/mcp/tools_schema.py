@@ -183,7 +183,7 @@ def build_tool_definitions(valid_views: Sequence[str], app_uri: str) -> list[dic
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["record", "update", "update-meta", "ignore", "unignore", "remove", "purge"],
+                        "enum": ["record", "update", "update-meta", "ignore", "unignore", "reopen", "remove", "purge"],
                         "description": "Action CLI à exécuter.",
                     },
                     "conversation_id": {

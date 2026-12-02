@@ -876,6 +876,60 @@ assert(purgeConfBtn.length === 1, "confirm-metrics-purge button targets history 
 state.metricsPurgeOpen = false;
 state.metricsPurgeScope = "";
 
+// Continuous mode in Live + >=250k compaction notice vs <250k clean
+const contPayload = {
+  available: true, session_mode: "continuous", last_context_tokens: 260000, compact_recommended: true,
+  selected_session: { conversation_id: "c-cont", session_mode: "continuous", last_context_tokens: 260000, compact_recommended: true },
+  summary: { total_agents: 1, last_context_tokens: 260000, compact_recommended: true },
+  phases: [
+    { id: "conception", label: "Conception", duration_s: 60, useful_tokens: 4000, pct_duration: 60, pct_tokens: 40 },
+    { id: "production", label: "Production", duration_s: 40, useful_tokens: 6000, pct_duration: 40, pct_tokens: 60 }
+  ],
+  current_phase: "production", agents: [], recent_events: []
+};
+const contBox = makeNode("div");
+renderLiveView(contBox, contPayload, {});
+const contTxt = collectText(contBox);
+assert(contTxt.includes("Session continue") && !contTxt.includes("Cycle 4 Phases"), "continuous mode shows badge and skips linear stepper");
+assert(findAll(contBox, (n) => n.className && n.className.includes("phase-stepper")).length === 0, "continuous mode renders no .phase-stepper");
+assert(contTxt.includes("60%") && contTxt.includes("40%"), "continuous mode renders % duration and tokens");
+assert(contTxt.includes("Compaction recommandée (> 250k)") && contTxt.includes("/compact") && contTxt.includes("/caveman"), "compact_recommended shows /compact and /caveman notice");
+const lowCtxBox = makeNode("div");
+renderLiveView(lowCtxBox, { available: true, session_mode: "cycle", last_context_tokens: 120000, compact_recommended: false, selected_session: { conversation_id: "c-low", session_mode: "cycle" }, summary: { total_agents: 1 }, agents: [], recent_events: [] }, {});
+assert(!collectText(lowCtxBox).includes("Compaction recommandée"), "compact notice hidden below 250k");
+
+// Metrics: Reprendre en direct (reopen) on archived only + continuous breakdown in slide-over
+state.metricsSub = "sessions";
+state.metrics.records = [
+  { conversation_id: "cid-arch", detail_slug: "s-arch", label: "Arch Cont", project: "gravity", status: "archived", session_mode: "continuous", input_tokens: 8000, output_tokens: 2000, total_tokens: 10000, milestones: { session_mode: "continuous", phases: [{ id: "conception", label: "Conception", active_s: 30, tokens: 2000, active_share_pct: 30, tokens_share_pct: 20 }, { id: "production", label: "Production", active_s: 70, tokens: 8000, active_share_pct: 70, tokens_share_pct: 80 }] } },
+  { conversation_id: "cid-act", detail_slug: "s-act", label: "Active", project: "gravity", status: "active", input_tokens: 1000, output_tokens: 500, total_tokens: 1500 }
+];
+state.sessionTarget = "s-arch";
+state.sessionDetailSub = "summary";
+state.sessionDetail = { found: true, slug: "s-arch", conversation_id: "cid-arch", status: "archived", record: state.metrics.records[0], detail: { summary: { input_tokens: 8000, output_tokens: 2000 }, agents: [] } };
+const metContBox = makeNode("div");
+renderMetricsUnifiedView(metContBox);
+const reopenBtns = findAll(metContBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-cli-action"] === "reopen");
+assert(reopenBtns.length === 2 && reopenBtns.every((b) => b.attrs["data-cid"] === "cid-arch"), "reopen button rendered on archived card and slide-over, hidden on active card");
+const metContTxt = collectText(metContBox);
+assert(metContTxt.includes("Session continue") && metContTxt.includes("Ventilation continue") && metContTxt.includes("70%"), "Historique renders continuous badge and activity breakdown");
+state.sessionTarget = ""; state.sessionDetail = null;
+
+// Architect Projets: secondary worktrees display & search
+state.architectSub = "projects";
+state.architect.available = true;
+state.architectQ = "feat/ui";
+state.architect.projects = [
+  { id: "gravity", name: "Gravity", path: "../gravity", role: "core", worktrees: [{ path: "/tmp/wt-feat", branch: "feat/ui", head: "abc", dirty: true }, { path: "/tmp/wt-clean", branch: "fix/ok", head: "def", dirty: false }] },
+  { id: "other", name: "Other", path: "../other", role: "lib", worktrees: [] }
+];
+const wtBox = makeNode("div");
+renderArchitectView(wtBox);
+const wtTxt = collectText(wtBox);
+assert(wtTxt.includes("Worktrees actifs (2)") && wtTxt.includes("feat/ui") && wtTxt.includes("WIP") && wtTxt.includes("Propre") && wtTxt.includes("/tmp/wt-feat") && !wtTxt.includes("Other"), "Projets renders secondary worktrees with status and filters by branch");
+assert(findAll(wtBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "copy-path" && n.attrs["data-path"] === "/tmp/wt-feat").length === 1, "worktree row includes copy-path button");
+state.architectQ = "";
+
 console.log(JSON.stringify({ ok: true }));
 """
 
@@ -913,6 +967,7 @@ class TestUiLiveAndCharts(unittest.TestCase):
             ".inspector-pane", ".slide-over", ".proj-grid", ".wave-group", 'data-layout="compact"',
             ".phase-stepper", ".tree-children", ".tree-branch", ".badge-model", ".ab-row", ".kbd-hint",
             ".archive-banner", ".pagination-bar", ".btn-reset-session", ".event-filters", "#94a3b8", "#5f6368",
+            ".md-preview", ".act-row", ".wt-list", ".compact-tip",
         ):
             self.assertIn(css_token, WIDGET_CSS)
         for dead_css in (".agent-done-fold", ".agent-group", ".badge-atelier", ".badge-code", ".svg-box", ".tab-count", ".split.with-drawer"):
@@ -944,6 +999,7 @@ class TestUiLiveAndCharts(unittest.TestCase):
             "filter-live-events", "aria-labelledby", "APP_VERSION", "fullConversation", "toggle-live-full", "full_conversation",
             "open-metrics-purge", "ask-metrics-purge", "cancel-metrics-purge", "confirm-metrics-purge", "metricsPurgeOpen",
             "tab-badge", "tab-dot", "open-history", "open-live-inspector", "data-global-search",
+            "gravity_read_markdown_file", "copy-path", "Copier le chemin", "reopen",
         ):
             self.assertIn(token, APP_JS)
         self.assertIn("data-freshness", LIVE_VIEWS_JS)
@@ -953,6 +1009,8 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertIn("toggle-live-full", LIVE_VIEWS_JS)
         self.assertIn("session_key", LIVE_VIEWS_JS)
         self.assertIn("fmtDurPair", LIVE_VIEWS_JS)
+        self.assertIn("Session continue", LIVE_VIEWS_JS)
+        self.assertIn("Compaction recommandée (> 250k)", LIVE_VIEWS_JS)
         self.assertIn("buildAgentHierarchy", CHARTS_JS)
         self.assertIn("renderAgentTree", CHARTS_JS)
         self.assertIn("renderTimelineBar", CHARTS_JS)
@@ -971,9 +1029,13 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertIn("g-audit-cmp-fold", METRICS_VIEWS_JS)
         self.assertIn("g-metrics-comparator", METRICS_VIEWS_JS)
         self.assertIn("_clearMetricsSlideState", METRICS_VIEWS_JS)
+        self.assertIn("Reprendre en direct", METRICS_VIEWS_JS)
+        self.assertIn("reopen", METRICS_VIEWS_JS)
         self.assertIn("tbl-responsive", VIEWS_JS)
         self.assertIn("data-label", VIEWS_JS)
         self.assertIn("data-global-search", VIEWS_JS)
+        self.assertIn("Worktrees actifs", VIEWS_JS)
+        self.assertIn("copy-path", VIEWS_JS)
         self.assertNotIn("top_entries", VIEWS_JS.replace("info.top_entries", ""))
 
     def test_js_syntax_and_dom_renderers(self) -> None:
@@ -1123,6 +1185,21 @@ const document = {
   querySelectorAll: (sel) => sel === '[data-action="select-tab"]' ? Object.values(nodesById).filter((n) => n.attrs && n.attrs["data-action"] === "select-tab") : [],
   addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
 };
+const copiedTexts = [];
+const navigator = { clipboard: { writeText: (s) => { copiedTexts.push(s); return Promise.resolve(); } } };
+function collectText(node) {
+  if (!node) return "";
+  const out = node.textContent ? [node.textContent] : [];
+  for (const ch of (node.children || [])) out.push(collectText(ch));
+  return out.join(" ");
+}
+function findAll(node, pred, acc) {
+  acc = acc || [];
+  if (!node) return acc;
+  if (pred(node)) acc.push(node);
+  for (const ch of (node.children || [])) findAll(ch, pred, acc);
+  return acc;
+}
 const window = {
   innerWidth: 1200,
   scrollX: 0,
@@ -1137,6 +1214,15 @@ const window = {
         }, 0);
         return;
       }
+      if (msg.method === "com.google.antigravity/toggle-aux-pane") {
+        const uri = (msg.params && msg.params.uri) || "";
+        calls.push({ name: "toggle-aux-pane", args: { uri } });
+        const result = uri.includes("ok") ? { isError: false } : { isError: true };
+        setTimeout(() => {
+          (winListeners.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", id: msg.id, result } }));
+        }, 0);
+        return;
+      }
       if (msg.method === "tools/call") {
         const name = msg.params && msg.params.name;
         const args = (msg.params && msg.params.arguments) || {};
@@ -1145,6 +1231,10 @@ const window = {
         if (name === "gravity_get_overview" && failOverviewOnce) {
           failOverviewOnce = false;
           result = { isError: true, content: [{ type: "text", text: "Serveur occupé" }] };
+        } else if (name === "gravity_read_markdown_file") {
+          result = String(args.uri || "").includes("bad")
+            ? { isError: true, content: [{ type: "text", text: "Hors périmètre" }], structuredContent: { found: false, error: "Hors périmètre" } }
+            : { isError: false, structuredContent: { found: true, title: "Spec Doc", path: "/tmp/spec.md", content: "# Titre\n- item", truncated: false } };
         } else if (name === "gravity_read_audit") {
           result = { isError: false, structuredContent: { found: true, title: "Audit New", content: "ok" } };
         } else if (name === "gravity_metrics_action" && args.target === "stale-target") {
@@ -1545,6 +1635,53 @@ const window = {
   }
   if (!state.live || state.live.signature !== "live-sig") {
     throw new Error("purge success did not replace stale state.live");
+  }
+
+  // Test openMarkdownFile: aux-pane success skips fallback; isError falls back to gravity_read_markdown_file in slideOver + copy-path; bad path surfaces error toast
+  calls.length = 0;
+  state.slideOver = null;
+  await openMarkdownFile("file:///tmp/ok.md");
+  if (calls.some((c) => c.name === "gravity_read_markdown_file") || state.slideOver !== null) {
+    throw new Error("openMarkdownFile should not call fallback when toggle-aux-pane succeeds");
+  }
+  calls.length = 0;
+  await openMarkdownFile("file:///tmp/spec.md");
+  if (!calls.some((c) => c.name === "gravity_read_markdown_file") || !state.slideOver || state.slideOver.title !== "Spec Doc") {
+    throw new Error("openMarkdownFile did not fall back to gravity_read_markdown_file slideOver on isError");
+  }
+  const mdSlot = nodesById["g-slideover"];
+  const copyBtn = findAll(mdSlot, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "copy-path")[0];
+  if (!copyBtn || copyBtn.attrs["data-path"] !== "/tmp/spec.md" || !collectText(mdSlot).includes("Copier le chemin") || !collectText(mdSlot).includes("Titre")) {
+    throw new Error("Markdown slideOver missing Copier le chemin button or rendered content");
+  }
+  CLICK_HANDLERS["copy-path"](copyBtn);
+  await new Promise((r) => setTimeout(r, 10));
+  if (!copiedTexts.includes("/tmp/spec.md")) {
+    throw new Error("copy-path handler did not copy path to clipboard");
+  }
+  state.slideOver = null;
+  await openMarkdownFile("file:///tmp/bad.md");
+  if (state.slideOver !== null || !state.toast || !state.toast.isError) {
+    throw new Error("Rejected gravity_read_markdown_file should surface error toast without opening slideOver");
+  }
+
+  // Test reopen action via metrics-cli-action switches to live tab and targets reopened conversation_id
+  state.activeTab = "metrics";
+  state.sessionTarget = "s-arch";
+  state.slideOver = { title: "Détail" };
+  calls.length = 0;
+  const roBtn = mkNode("button");
+  roBtn.setAttribute("data-cli-action", "reopen");
+  roBtn.setAttribute("data-cid", "cid-reopen-1");
+  roBtn.setAttribute("data-target", "s-arch");
+  CLICK_HANDLERS["metrics-cli-action"](roBtn);
+  await new Promise((r) => setTimeout(r, 30));
+  const roCall = calls.find((c) => c.name === "gravity_metrics_action" && c.args.action === "reopen");
+  if (!roCall || state.activeTab !== "live" || state.liveUi.selectedSessionId !== "cid-reopen-1" || state.slideOver !== null) {
+    throw new Error("reopen action did not switch to live tab with target cid and clear slideOver");
+  }
+  if (!calls.some((c) => c.name === "gravity_get_live_session" && c.args.session_id === "cid-reopen-1")) {
+    throw new Error("reopen action did not reload live session");
   }
 
   console.log(JSON.stringify({ ok: true }));

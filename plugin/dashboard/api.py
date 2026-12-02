@@ -19,6 +19,7 @@ ALLOWED_METRICS_ACTIONS: tuple[str, ...] = (
     "update-meta",
     "ignore",
     "unignore",
+    "reopen",
     "remove",
     "purge",
 )

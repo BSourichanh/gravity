@@ -132,6 +132,18 @@ if(p.wip_status){const cw=/^(aucun|clean|propre|0|none|-|—)$/i.test(String(p.w
 if(p.dev_status){const ds=String(p.dev_status);pl.appendChild(makeBadge("Branche dev · "+ds,/ahead|wip/i.test(ds)?"info":""))}
 if(pl.children.length)cd.appendChild(pl);
 const st=el("div","agent-stats");st.appendChild(el("span","num",fmtInt(p.specs_count||0)+" spec(s)"));st.appendChild(el("span","num",fmtInt(p.tasks_count||0)+" task(s)"));st.appendChild(el("span","num",fmtInt(p.audits_count||0)+" audit(s)"));cd.appendChild(st);
+const wts=Array.isArray(p.worktrees)?p.worktrees.filter((w)=>w&&w.path):[];
+if(wts.length){
+const wb=el("div","wt-list");wb.appendChild(el("div","kpi-lbl","Worktrees actifs ("+wts.length+")"));
+wts.forEach((wt)=>{
+const row=el("div","wt-row"),top=el("div","ws-row-head"),lt=el("div","ws-name-wrap");
+lt.appendChild(makeBadge(String(wt.branch||"HEAD"),"info"));
+lt.appendChild(makeBadge(wt.dirty===true?"WIP":(wt.dirty===false?"Propre":"—"),wt.dirty===true?"warn":(wt.dirty===false?"ok":"")));
+top.appendChild(lt);top.appendChild(_vb("Copier chemin","copy-path",{"data-path":String(wt.path)}));
+row.appendChild(top);row.appendChild(el("div","mono wt-path",String(wt.path)));wb.appendChild(row);
+});
+cd.appendChild(wb);
+}
 cd.appendChild(_mkFold("Détails",_kvList([["ID",p.id||"—"],["Chemin",p.path||"—"],["Branches",(p.main_branch||"main")+" / "+(p.default_dev_branch||p.dev_branch||"dev")],["Versions",(p.release_main||"—")+" / "+(p.installed_version||"—")],["Fiche",p.card_bytes?fmtBytes(p.card_bytes):"—"]])));
 const ac=_ar();
 if(p.card_uri)ac.appendChild(_vf(p.card_uri,"Ouvrir fiche"));
@@ -198,7 +210,7 @@ const aq=String(state.architectQ||"").trim().toLowerCase(),[sw,qi]=_mkSearch("g-
 if(typeof CLICK_HANDLERS==="undefined"){let tmr=null;qi.addEventListener("input",()=>{state.architectQ=qi.value||"";if(tmr)clearTimeout(tmr);tmr=setTimeout(()=>{tmr=null;if(typeof renderActiveView==="function")renderActiveView();else{clearNode(container);renderArchitectView(container)}},200)})}
 sh.appendChild(sw);sp.appendChild(sh);
 const mQ=(xs,fs)=>!aq?xs:xs.filter((x)=>fs(x).some((v)=>String(v||"").toLowerCase().includes(aq)));
-const fProjs=mQ(projs,(p)=>[p.id,p.name,p.role,p.path]),fTasks=mQ(tasks,(t)=>[t.title,t.filename,t.target_project,t.status,t.spec_source]),fSpecs=mQ(specs,(s)=>[s.title,s.filename,s.target_project,s.status]),fAuds=mQ(auds,(a)=>[a.title,a.rel_path,a.target,a.verdict]);
+const fProjs=mQ(projs,(p)=>[p.id,p.name,p.role,p.path].concat((p.worktrees||[]).flatMap((w)=>w?[w.branch,w.path]:[]))),fTasks=mQ(tasks,(t)=>[t.title,t.filename,t.target_project,t.status,t.spec_source]),fSpecs=mQ(specs,(s)=>[s.title,s.filename,s.target_project,s.status]),fAuds=mQ(auds,(a)=>[a.title,a.rel_path,a.target,a.verdict]);
 if(sub==="waves")_renderWavesAndTasks(sp,fTasks,ws);
 else if(sub==="specs"){
 if(!fSpecs.length)sp.appendChild(renderEmptyState("Aucune spec active.",1));

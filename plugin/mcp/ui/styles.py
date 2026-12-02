@@ -143,6 +143,9 @@ td.num,th.num{text-align:right;white-space:nowrap}
 .event-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px 7px;padding:6px 8px;border-bottom:1px solid var(--g-border-soft);font-size:11.5px;min-width:0}.event-row:last-child{border-bottom:none}
 .kv-grid{display:grid;grid-template-columns:minmax(92px,auto) minmax(0,1fr);gap:4px 10px;font-size:12px}.kv-k{color:var(--g-fg-sec);font-weight:500}
 .preview-text{max-width:100%;color:var(--g-fg-sec);font-size:11.5px;line-height:1.35;overflow-wrap:anywhere}
+.md-preview,.act-list,.wt-list{gap:5px}.md-path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.act-row,.wt-row{padding:5px 7px;border-radius:6px;background:var(--g-bg);border:1px solid var(--g-border-soft)}.act-row{cursor:pointer}.act-row.selected{border-color:var(--g-accent);background:var(--g-accent-bg)}
+.act-bars{display:grid;grid-template-columns:1fr 1fr;gap:6px}.wt-list,.wt-row{display:flex;flex-direction:column;gap:3px}.wt-path{font-size:10.5px;overflow-wrap:anywhere}.compact-tip{padding:6px 10px}
 :root[data-layout="compact"] .topbar{flex-wrap:wrap;gap:6px}
 :root[data-layout="compact"] .brand-sub{display:none}
 :root[data-layout="compact"] .kpi-strip{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}

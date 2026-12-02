@@ -45,6 +45,24 @@ seg.style.width=Math.max(3,rawPct)+"%";seg.style.backgroundColor="var(--g-c"+((i
 });
 p.appendChild(grid);if(totTok>0)p.appendChild(strip);return p;
 }
+function _renderContActivities(raw,cur,sel,hp,o){
+o=o||{};const list=(Array.isArray(raw)&&raw.length)?raw:DEFAULT_PHASES,p=hp||_sec(),hd=hp?_ar():_ph(),lt=hp?hd:_ar();
+if(!hp){lt.appendChild(_pt(o.title||"Activité continue"));hd.appendChild(lt);p.appendChild(hd)}else p.appendChild(hd);
+lt.appendChild(makeBadge("Session continue","info"));
+if(sel)lt.appendChild(_vb((hp?"Activité : ":"Filtre : ")+sel+" ×","filter-live-phase",{"data-phase":""},"active"));
+const tD=list.reduce((s,x)=>s+(Number(_pick(x.duration_s,x.active_s))||0),0),tT=list.reduce((s,x)=>s+(Number(_pick(x.useful_tokens,x.tokens))||0),0),bx=el("div","ws-list act-list");
+list.forEach((ph,i)=>{
+const id=String(ph.id||""),d=Math.max(0,Number(_pick(ph.duration_s,ph.active_s))||0),t=Math.max(0,Number(_pick(ph.useful_tokens,ph.tokens))||0);
+const pD=ph.pct_duration!=null?ph.pct_duration:(ph.active_share_pct!=null?ph.active_share_pct:(tD?d/tD*100:0)),pT=ph.pct_tokens!=null?ph.pct_tokens:(ph.tokens_share_pct!=null?ph.tokens_share_pct:(tT?t/tT*100:0));
+const isS=sel&&sel===id,r=el("div","ws-row act-row"+(isS?" selected":""),null,o.ro?null:{"data-action":"filter-live-phase","data-phase":id,role:"button",tabindex:"0","aria-pressed":isS?"true":"false"}),rh=el("div","ws-row-head"),rl=el("div","ws-name-wrap");
+rl.appendChild(el("span","phase-lbl",String(ph.label||id)));if(!o.ro&&id===cur)rl.appendChild(makeBadge("En cours","info"));
+rh.appendChild(rl);rh.appendChild(el("span","mono num",fmtDuration(d)+" ("+Math.round(pD)+"%) · "+fmtTokens(t)+" ("+Math.round(pT)+"%)"));r.appendChild(rh);
+const bs=el("div","act-bars");
+[[pD,"var(--g-c"+((i%4)+1)+")","Durée : "],[pT,"var(--g-c3)","Tokens : "]].forEach(([pc,cl,pf])=>{
+const tr=el("div","ws-bar-track",null,{title:pf+fmtPct(pc)}),fl=el("div","ws-bar-fill");fl.style.width=(pc>0?Math.max(3,Math.min(100,Math.round(pc))):0)+"%";fl.style.backgroundColor=cl;tr.appendChild(fl);bs.appendChild(tr);
+});r.appendChild(bs);bx.appendChild(r);
+});p.appendChild(bx);return p;
+}
 function _liveCat(s){
 const c=String((s&&s.category)||"").toLowerCase();
 if(c==="active"||c==="recent"||c==="archived")return c;
@@ -275,9 +293,14 @@ const kpiStrip=el("div","kpi-strip");
 ["Agents",fmtInt(sum.active_agents||0)+" / "+fmtInt(agC),(sum.waiting_agents||0)+" att. · "+(errAg>0?errAg+" err":(sum.done_agents||0)+" term."),(errAg>0||errCnt>0)?"error":""],
 ["Durée",fmtDuration(dAct),fmtInt(sum.llm_calls||0)+" LLM · "+fmtInt(sum.tool_calls||0)+" out."+(dWall?" · mural "+dWall:""),""]].forEach(([l,v,s,t])=>kpiStrip.appendChild(renderMetricKpiCard(l,v,s,t)));
 body.appendChild(kpiStrip);
-const phArgs=[live.phases||sel.phases,live.current_phase||sel.current_phase||"",phaseFilter];
-if(wfBlock){_renderPhaseStepper(...phArgs,wfBlock);body.appendChild(wfBlock)}
-else body.appendChild(_renderPhaseStepper(...phArgs));
+const lastCtx=Number(_pick(live.last_context_tokens,sel.last_context_tokens,sum.last_context_tokens))||0;
+if(live.compact_recommended||sel.compact_recommended||sum.compact_recommended||lastCtx>=250000){
+body.appendChild(el("div","notice warn compact-tip","Compaction recommandée (> 250k)"+(lastCtx>0?" ("+fmtTokens(lastCtx)+")":"")+" — utilisez /compact ou /caveman."));
+}
+const isCont=String(live.session_mode||sel.session_mode||sum.session_mode||"cycle").toLowerCase()==="continuous";
+const phArgs=[live.phases||sel.phases,live.current_phase||sel.current_phase||"",phaseFilter],phFn=isCont?_renderContActivities:_renderPhaseStepper;
+if(wfBlock){phFn(...phArgs,wfBlock);body.appendChild(wfBlock)}
+else body.appendChild(phFn(...phArgs));
 const treeObj=buildAgentHierarchy(agents,{sessionStartedAt:sel.session_started_at||live.session_started_at||"",sessionLastTs:sel.session_last_ts||live.session_last_ts||""});
 const fltInfo=filterAgentHierarchy(treeObj,phaseFilter,searchQuery),parentIds=treeObj.nodes.filter((n)=>n.children.length).map((n)=>n.key),anyCol=Object.values(ui.collapsedAgents||{}).some(Boolean);
 let selAgent=null,selKey="";

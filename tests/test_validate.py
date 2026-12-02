@@ -295,7 +295,7 @@ class TestValidate(unittest.TestCase):
                     "x.outerHTML=1;x.insertAdjacentHTML('beforeend','a');"
                     "document.write(1);eval('1');new Function('return 1');"
                     "location='javascript:void(0)';"
-                    + ("a" * 136_000)
+                    + ("a" * 146_000)
                     + '</script></div>"\n'
                 ),
                 encoding="utf-8",
@@ -322,7 +322,7 @@ class TestValidate(unittest.TestCase):
                 "gravity_get_overview",
             ):
                 self.assertIn(token, joined)
-            self.assertTrue(any("135000" in w or "135 000" in w for w in rep.warnings), msg=rep.warnings)
+            self.assertTrue(any("145000" in w or "145 000" in w for w in rep.warnings), msg=rep.warnings)
 
     def test_suggested_prompts_ux_guards(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -161,6 +161,7 @@ const sessLbl=String((sd&&sd.label)||rec.label||""),uAttrs=_updAttrs(cid,slug||c
 const updBtn=_actBtn(_updLbl(dc),"metrics-cli-action",uAttrs,"btn-primary");
 if(state.metricsActionInFlight)updBtn.disabled=true;actRow.appendChild(updBtn);
 if(cid||slug)actRow.appendChild(_actBtn("Ouvrir cockpit","open-live-session",{"data-cid":cid||slug,"data-target":slug||cid}));
+if(isArch&&(cid||slug)){const roB=_actBtn("Reprendre en direct","metrics-cli-action",_cli("reopen",cid,slug||cid));if(state.metricsActionInFlight)roB.disabled=true;actRow.appendChild(roB)}
 actRow.appendChild(_actBtn("Éditer","toggle-session-edit",{},state.sessionEditOpen?"active":""));
 if(!isArch)actRow.appendChild(_actBtn("Ignorer","metrics-cli-action",_cli("ignore",cid,cid)));
 actRow.appendChild(_actBtn("Supprimer","ask-remove-session",{"data-target":slug||cid},"btn-danger"));
@@ -200,6 +201,8 @@ const inT=_pick(summary.input_tokens,rec.input_tokens),outT=_pick(summary.output
 drawer.appendChild(renderContextGauge(maxCtx,maxCtx,{label:"Pic contexte"}));
 drawer.appendChild(_kvList([["ID",cid||"—"],["Projet",rec.project||det.project||"—"],["Modèle",rec.primary_model||"—"],["Tokens utiles",fmtTokens(useful)+" (entrée "+fmtTokens(inT)+" · sortie "+fmtTokens(outT)+")"],["Cache lu",fmtTokens(caT)+" ("+fmtPct(_pick(summary.cache_hit_rate_pct,rec.cache_hit_rate_pct))+")"],["Appels / outils",fmtInt(_pick(summary.total_llm_calls,rec.llm_calls))+" / "+fmtInt(_pick(summary.total_tool_calls,rec.tool_calls))],["Durée / Parallèle",fmtDurPair(sA,sW)+" · "+Number(_pick(summary.parallelism_factor,rec.parallelism_factor,1)).toFixed(1)+"x"],["Latence p95",fmtLatency(_pick(det.latency_p95_ms,summary.latency_p95_ms,rec.latency_p95_ms))]]));
 if(rec.note)drawer.appendChild(_d("notice","Note : "+rec.note));
+const ms=det.milestones||rec.milestones||{},sMode=String(det.session_mode||rec.session_mode||ms.session_mode||"cycle").toLowerCase();
+if(sMode==="continuous"&&Array.isArray(ms.phases)&&ms.phases.length&&typeof _renderContActivities==="function")drawer.appendChild(_renderContActivities(ms.phases,det.current_phase||rec.current_phase||"","",null,{ro:true,title:"Ventilation continue"}));
 const cO=typeof summary.cost_usd==="object"?summary.cost_usd:{},cV=_pick(cO.total_usd,cO.total,rec.cost_usd),sV=_pick(cO.cache_savings_usd,rec.cache_savings_usd);
 drawer.appendChild(_d("kpi-sub mono","Repère ($) : "+fmtUsd(cV)+" · éco. "+fmtUsd(sV)));
 }
@@ -268,9 +271,10 @@ head.appendChild(tW);head.appendChild(maxCtx>CTX_CRIT_TOKENS?makeBadge(">200k","
 card.appendChild(head);
 if(r.milestones&&Array.isArray(r.milestones.phases)&&r.milestones.phases.length){
 const ps=r.milestones.phases,pt=ps.reduce((s,x)=>s+(Number(x.tokens)||0),0);
-if(pt>0){const stp=_d("phase-strip");ps.forEach((ph,i)=>{const v=Number(ph.tokens)||0;if(!v)return;const sg=_d("phase-seg",null,{title:String(ph.label||ph.id)+" : "+fmtTokens(v)});sg.style.width=Math.max(4,Math.round((v/pt)*100))+"%";sg.style.backgroundColor="var(--g-c"+((i%4)+1)+")";stp.appendChild(sg)});card.appendChild(stp)}
+if(pt>0){const stp=_d("phase-strip");ps.forEach((ph,i)=>{const v=Number(ph.tokens)||0;if(!v)return;const sg=_d("phase-seg",null,{title:String(ph.label||ph.id)+" : "+fmtTokens(v)+(ph.active_share_pct!=null?" ("+Math.round(ph.active_share_pct)+"% dur.)":"")});sg.style.width=Math.max(4,Math.round((v/pt)*100))+"%";sg.style.backgroundColor="var(--g-c"+((i%4)+1)+")";stp.appendChild(sg)});card.appendChild(stp)}
 }
-const pills=_d("pill-list");
+const pills=_d("pill-list"),sMode=String(r.session_mode||(r.milestones&&r.milestones.session_mode)||"cycle").toLowerCase(),isArchCard=String(r.status||"archived").toLowerCase()!=="active";
+if(sMode==="continuous")pills.appendChild(makeBadge("Session continue","info"));
 if(r.primary_model)pills.appendChild(_s("badge badge-model",shortModelName(r.primary_model)||String(r.primary_model),{title:String(r.primary_model)}));
 if(r.agents!=null)pills.appendChild(_s("pill",fmtInt(r.agents)+" agent(s)"));
 if((Number(r.error_steps)||0)>0)pills.appendChild(makeBadge(r.error_steps+" erreur(s)","error"));
@@ -286,6 +290,7 @@ const acts=_d("actions-row"),dc=_liveDeltaCalls(r),lbl=r.label?String(r.label):"
 const uAttrs=_updAttrs(cid,target,lbl,sl);
 acts.appendChild(_actBtn("Détail","open-session-detail",{"data-target":target},"btn-primary"));
 if(cid||target)acts.appendChild(_actBtn("Ouvrir cockpit","open-live-session",{"data-cid":cid||target,"data-target":target}));
+if(isArchCard&&(cid||target)){const roB=_actBtn("Reprendre en direct","metrics-cli-action",_cli("reopen",cid,target));if(state.metricsActionInFlight)roB.disabled=true;acts.appendChild(roB)}
 acts.appendChild(_actBtn(_updLbl(dc),"metrics-cli-action",uAttrs));
 if(state.compareOpen){
 [["A",state.compareA],["B",state.compareB]].forEach(([sl,cur])=>{
