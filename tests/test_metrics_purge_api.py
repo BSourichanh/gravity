@@ -100,7 +100,7 @@ class TestPurgeApiAndSchema(unittest.TestCase):
 
     def test_tools_schema_and_server_handle_metrics_action_purge(self) -> None:
         defs = build_tool_definitions(("live", "metrics", "architect", "overview"), "ui://gravity/dashboard")
-        self.assertEqual(len(defs), 10)
+        self.assertEqual(len(defs), 11)
         tool = next(t for t in defs if t["name"] == "gravity_metrics_action")
         props = tool["inputSchema"]["properties"]
         self.assertIn("purge", props["action"]["enum"])

@@ -238,6 +238,7 @@ class TestMcpServer(unittest.TestCase):
                 "gravity_get_session_detail",
                 "gravity_metrics_action",
                 "gravity_read_audit",
+                "gravity_read_markdown_file",
                 "gravity_get_architect_state",
                 "gravity_get_module_info",
             ],

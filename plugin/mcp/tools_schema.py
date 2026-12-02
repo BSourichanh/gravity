@@ -257,6 +257,25 @@ def build_tool_definitions(valid_views: Sequence[str], app_uri: str) -> list[dic
             "_meta": {"ui": {"visibility": ["app"]}},
         },
         {
+            "name": "gravity_read_markdown_file",
+            "title": "Lecture Markdown sécurisée",
+            "description": "Lit en lecture seule un fichier .md d'atelier enregistré ou rapport Metrics (borné à 128 ko).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "uri": {
+                        "type": "string",
+                        "description": "URI file:// ou chemin absolu du fichier .md autorisé.",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Chemin alternatif du fichier .md autorisé.",
+                    },
+                },
+            },
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
             "name": "gravity_get_architect_state",
             "title": "État Gravity Architect (RO)",
             "description": "Retourne ECOSYSTEM.md, delta.md, projets, specs, tasks et audits/code/ en lecture seule.",

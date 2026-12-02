@@ -6,15 +6,21 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import json
+import os
 from pathlib import Path
+import re
 import sys
 from typing import Any, Mapping, Optional, Sequence
+from urllib.parse import urlparse
 
 MCP_DIR = Path(__file__).resolve().parent
 PLUGIN_ROOT = MCP_DIR.parent
 if str(PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT))
 
+from _shared.path_safety import ensure_no_symlink_or_junction_under, is_symlink_or_junction, is_within_root  # noqa: E402
+from _shared.transcript_reader import strip_file_uri  # noqa: E402
+from core.registry import resolve_gravity_home, resolve_module_home  # noqa: E402
 from dashboard import api  # noqa: E402
 from mcp.tools_schema import build_tool_definitions  # noqa: E402
 from mcp.widget_html import render_dashboard_html  # noqa: E402
@@ -24,6 +30,10 @@ APP_URI = "ui://gravity/dashboard.html"
 APP_MIME = "text/html;profile=mcp-app"
 DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 MAX_TRAJECTORY_BYTES = 450_000
+MAX_MARKDOWN_BYTES = 128 * 1024
+_ATELIER_ALLOWED_SUBDIRS: tuple[str, ...] = ("specs", "tasks", "tracking", "audits")
+_WIN_ABS_PATH_RE = re.compile(r"^[A-Za-z]:[/\\]")
+_MD_H1_RE = re.compile(r"^\s*#\s+(.+?)\s*$", re.MULTILINE)
 VALID_VIEWS = ("live", "metrics", "architect", "overview", "workflow")
 VALID_METRICS_SUBS = ("overview", "sessions", "pending", "audits", "compare")
 
@@ -463,6 +473,174 @@ def _handle_read_audit(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, A
     return _enforce_trajectory_budget(_tool_ok(f"Audit '{data.get('title') or target}' chargé.", data), "audit")
 
 
+def _normalize_markdown_fs_path(raw_target: str) -> Path:
+    raw = str(raw_target or "").strip()
+    if not raw or "\x00" in raw:
+        raise ValueError("Paramètre 'uri' ou 'path' invalide.")
+    if raw.lower().startswith("file:"):
+        parsed = urlparse(raw)
+        if (parsed.netloc or "").lower() not in ("", "localhost"):
+            raise ValueError("Hôte URI file:// non autorisé.")
+        fs_path = strip_file_uri(raw)
+    elif _WIN_ABS_PATH_RE.match(raw) or raw.startswith("/"):
+        fs_path = raw
+    elif "://" in raw or ":" in raw.split("/", 1)[0]:
+        raise ValueError("Schéma URI non autorisé.")
+    else:
+        fs_path = raw
+    if not fs_path or "\x00" in fs_path:
+        raise ValueError("Chemin Markdown invalide.")
+    parts = [p for p in fs_path.replace("\\", "/").split("/") if p]
+    if any(p in (".", "..") for p in parts):
+        raise ValueError("Traversal de chemin refusé.")
+    cand = Path(fs_path)
+    if not cand.is_absolute():
+        raise ValueError("Chemin absolu requis.")
+    if cand.suffix.lower() != ".md":
+        raise ValueError("Extension .md requise.")
+    cand_abs = Path(os.path.abspath(os.fspath(cand)))
+    if is_symlink_or_junction(cand_abs):
+        raise ValueError("Lien symbolique ou jonction refusé.")
+    return cand_abs
+
+
+def _collect_markdown_whitelist(ctx: Mapping[str, Any]) -> tuple[list[tuple[Path, Path]], list[tuple[Path, Path, Path]]]:
+    """Return `(allowed_dirs, allowed_files)` as `(raw, resolved)` / `(raw_parent, res_parent, file)` tuples."""
+    allowed_dirs: list[tuple[Path, Path]] = []
+    allowed_files: list[tuple[Path, Path, Path]] = []
+
+    raw_ateliers: list[Path] = []
+    ws_ctx = ctx.get("architect_workspace") or os.environ.get("GRAVITY_ARCHITECT_WORKSPACE", "").strip() or None
+    if ws_ctx:
+        raw_ateliers.append(Path(ws_ctx).expanduser())
+    arch_home_raw = ctx.get("architect_home") or os.environ.get("GRAVITY_ARCHITECT_HOME", "").strip() or None
+    arch_home = (
+        Path(arch_home_raw).expanduser()
+        if arch_home_raw is not None
+        else (resolve_gravity_home(ctx.get("gravity_home"), home_dir=ctx.get("home_dir")) / "architect")
+    )
+    reg_path = arch_home / "ateliers.json"
+    if not is_symlink_or_junction(arch_home) and not is_symlink_or_junction(reg_path) and reg_path.is_file():
+        try:
+            reg_data = json.loads(reg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            reg_data = None
+        if isinstance(reg_data, dict) and isinstance(reg_data.get("ateliers"), list):
+            for entry in reg_data["ateliers"]:
+                if isinstance(entry, dict) and (ws_val := str(entry.get("workspace_path") or "").strip()):
+                    raw_ateliers.append(Path(ws_val).expanduser())
+
+    for raw_at in raw_ateliers:
+        if is_symlink_or_junction(raw_at) or not raw_at.is_dir():
+            continue
+        eco_raw, proj_raw = raw_at / "ECOSYSTEM.md", raw_at / "projects.json"
+        has_marker = (eco_raw.is_file() and not is_symlink_or_junction(eco_raw)) or (
+            proj_raw.is_file() and not is_symlink_or_junction(proj_raw)
+        )
+        if not has_marker:
+            continue
+        at_res = raw_at.resolve()
+        allowed_files.append((raw_at, at_res, at_res / "ECOSYSTEM.md"))
+        for sub in _ATELIER_ALLOWED_SUBDIRS:
+            sub_raw = raw_at / sub
+            if sub_raw.is_dir() and not is_symlink_or_junction(sub_raw):
+                allowed_dirs.append((sub_raw, sub_raw.resolve()))
+
+    m_raw = ctx.get("metrics_home")
+    if m_raw is None:
+        m_raw = resolve_module_home(
+            "metrics",
+            env_override="GRAVITY_METRICS_HOME",
+            gravity_home=ctx.get("gravity_home"),
+            home_dir=ctx.get("home_dir"),
+        )
+    else:
+        m_raw = Path(m_raw).expanduser()
+    if m_raw is not None and not is_symlink_or_junction(m_raw) and m_raw.is_dir():
+        m_res = m_raw.resolve()
+        rep_raw = m_raw / "reports"
+        if rep_raw.is_dir() and not is_symlink_or_junction(rep_raw):
+            allowed_dirs.append((rep_raw, rep_raw.resolve()))
+        allowed_files.append((m_raw, m_res, m_res / "METRICS.md"))
+
+    return allowed_dirs, allowed_files
+
+
+def _check_under_allowed_root(raw_root: Path, res_root: Path, cand_abs: Path) -> bool:
+    if not is_within_root(res_root, cand_abs):
+        return False
+    base = res_root if cand_abs.is_relative_to(res_root) else Path(os.path.abspath(os.fspath(raw_root)))
+    try:
+        ensure_no_symlink_or_junction_under(base, cand_abs)
+    except ValueError:
+        return False
+    return is_within_root(res_root, cand_abs)
+
+
+def _read_bounded_markdown(path: Path) -> tuple[str, int, bool]:
+    size_bytes = int(path.stat().st_size)
+    with path.open("rb") as fh:
+        raw = fh.read(MAX_MARKDOWN_BYTES + 1)
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    truncated = len(raw) > MAX_MARKDOWN_BYTES
+    if truncated:
+        raw = raw[:MAX_MARKDOWN_BYTES]
+        for trim in range(4):
+            try:
+                content = (raw[:-trim] if trim else raw).decode("utf-8")
+                return content, size_bytes, True
+            except UnicodeDecodeError:
+                continue
+        return raw.decode("utf-8", errors="replace"), size_bytes, True
+    return raw.decode("utf-8", errors="replace"), size_bytes, False
+
+
+def _handle_read_markdown_file(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    raw_target = str(args.get("uri") or args.get("path") or "").strip()
+    if not raw_target:
+        return _tool_err("Le paramètre 'uri' ou 'path' est requis.")
+    try:
+        cand_abs = _normalize_markdown_fs_path(raw_target)
+    except ValueError as exc:
+        return _tool_err(str(exc), structured={"found": False, "path": raw_target, "error": str(exc)})
+
+    allowed_dirs, allowed_files = _collect_markdown_whitelist(ctx)
+    matched = any(_check_under_allowed_root(raw_d, res_d, cand_abs) for raw_d, res_d in allowed_dirs)
+    if not matched:
+        for raw_p, res_p, exact_f in allowed_files:
+            if not is_symlink_or_junction(exact_f) and cand_abs.resolve() == exact_f.resolve() and _check_under_allowed_root(raw_p, res_p, cand_abs):
+                matched = True
+                break
+    if not matched:
+        msg = f"Chemin hors périmètre autorisé : {cand_abs}."
+        return _tool_err(msg, structured={"found": False, "path": str(cand_abs), "error": msg})
+
+    resolved_file = cand_abs.resolve()
+    if is_symlink_or_junction(resolved_file) or not resolved_file.is_file():
+        msg = f"Fichier Markdown introuvable : {cand_abs}."
+        return _tool_err(msg, structured={"found": False, "path": str(cand_abs), "error": msg})
+
+    try:
+        content, size_bytes, truncated = _read_bounded_markdown(resolved_file)
+    except OSError as exc:
+        msg = f"Lecture Markdown impossible : {exc}"
+        return _tool_err(msg, structured={"found": False, "path": str(resolved_file), "error": msg})
+
+    h1_m = _MD_H1_RE.search(content)
+    title = h1_m.group(1).strip() if h1_m else resolved_file.name
+    data = {
+        "found": True,
+        "path": str(resolved_file),
+        "uri": resolved_file.as_uri(),
+        "title": title,
+        "content": content,
+        "size_bytes": size_bytes,
+        "truncated": truncated,
+    }
+    return _enforce_trajectory_budget(_tool_ok(f"Markdown '{title}' chargé.", data), "architect")
+
+
 _TOOL_DISPATCH = {
     "open_gravity_dashboard": _handle_open_gravity_dashboard,
     "gravity_get_live_session": _handle_get_live_session,
@@ -472,6 +650,7 @@ _TOOL_DISPATCH = {
     "gravity_get_session_detail": _handle_get_session_detail,
     "gravity_metrics_action": _handle_metrics_action,
     "gravity_read_audit": _handle_read_audit,
+    "gravity_read_markdown_file": _handle_read_markdown_file,
     "gravity_get_architect_state": _handle_get_architect_state,
     "gravity_get_module_info": _handle_get_module_info,
 }

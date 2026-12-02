@@ -44,11 +44,12 @@ class TestValidate(unittest.TestCase):
         self.assertEqual(payload["errors"], [])
 
     def test_expected_mcp_tools_is_10_without_bridge(self) -> None:
-        self.assertEqual(len(plugin_validator.EXPECTED_MCP_TOOLS), 10)
+        self.assertEqual(len(plugin_validator.EXPECTED_MCP_TOOLS), 11)
         self.assertNotIn("gravity_get_bridge_state", plugin_validator.EXPECTED_MCP_TOOLS)
         self.assertIn("gravity_get_live_session", plugin_validator.EXPECTED_MCP_TOOLS)
         self.assertIn("gravity_metrics_action", plugin_validator.EXPECTED_MCP_TOOLS)
         self.assertIn("gravity_read_audit", plugin_validator.EXPECTED_MCP_TOOLS)
+        self.assertIn("gravity_read_markdown_file", plugin_validator.EXPECTED_MCP_TOOLS)
 
     def test_rejects_extra_manifest_field_and_bom_and_bad_prompts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
