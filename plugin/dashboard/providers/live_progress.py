@@ -492,17 +492,15 @@ def classify_agent_phase(agent_or_meta: Optional[dict[str, Any]] = None, *, defa
     if explicit := normalize_phase_id(meta.get("phase")):
         return explicit
 
-    raw_fields = (
-        str(meta.get("type_name") or "").strip().lower(),
-        str(meta.get("role") or "").strip().lower(),
-        str(meta.get("id") or meta.get("agent_id") or "").strip().lower(),
-    )
+    raw_fields = (str(meta.get("type_name") or "").strip().lower(), str(meta.get("role") or "").strip().lower(), str(meta.get("id") or meta.get("agent_id") or "").strip().lower())
     tokens: set[str] = set()
     for field in raw_fields:
         if field:
             tokens.add(field)
             tokens.update(t for t in _TOKEN_SPLIT_RE.split(field) if t)
 
+    if str(meta.get("source") or "").strip().lower() == "swarm" and "reviewer" in tokens and not (tokens & {"verifier", "validation", "validate", "audit", "auditor"}):
+        return "production"
     for token_set, phase_id in ((_VALIDATION_TOKENS, "validation"), (_PLAN_TOKENS, "planification"), (_CONCEPTION_TOKENS, "conception"), (_PRODUCTION_TOKENS, "production")):
         if tokens & token_set:
             return phase_id
@@ -581,6 +579,8 @@ def build_live_phases(
     root_phase_metrics: Optional[dict[str, dict[str, Any]]] = None, sync_root_phase: bool = False,
 ) -> dict[str, Any]:
     """Compute ordered 4-phase progress (`conception`, `planification`, `production`, `validation`)."""
+    if isinstance(signals, dict) and signals.get("has_session") and not signals.get("conception") and not is_archived:
+        return {"phases": [{"id": pid, "label": lbl, "status": "pending", "tokens": 0, "useful_tokens": 0, "agents": 0, "duration_s": 0.0} for pid, lbl in CYCLE_PHASES], "current_phase": "conception"}
     reached, active_hint, done_hint, error_hint = [False] * 4, [False] * 4, [False] * 4, [False] * 4
     if isinstance(signals, dict):
         last_sig_phase = normalize_phase_id(signals.get("last_phase"))

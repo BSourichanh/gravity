@@ -343,6 +343,13 @@ renderLiveView(phaseBox, payload, { phaseFilter: "production", selectedAgentId: 
 assert(findAll(phaseBox, (n) => n.className.includes("tree-row")).length === 3, "phase filter keeps matching subtree + ancestor");
 assert(findAll(phaseBox, (n) => n.className.includes("dimmed")).length === 1, "non-matching ancestor is dimmed under phase filter");
 
+const rootPhTree = buildAgentHierarchy([
+  { id: "r1", role: "Session racine", source: "root", depth: 0, phase: "planification", phases: ["conception", "planification"] },
+  { id: "c1", role: "Worker", source: "swarm", parent_id: "r1", depth: 1, phase: "production" }
+]);
+const rootPhRes = filterAgentHierarchy(rootPhTree, "conception", "");
+assert(rootPhRes.directMatch.has("r1") && !rootPhRes.directMatch.has("c1") && rootPhRes.keepKeys.has("r1") && !rootPhRes.keepKeys.has("c1"), "filterAgentHierarchy matches root ag.phases");
+
 const searchBox = makeNode("div");
 renderLiveView(searchBox, payload, { searchQuery: "Lint", selectedAgentId: "w3" });
 assert(findAll(searchBox, (n) => n.className.includes("tree-row")).length === 3 && findAll(searchBox, (n) => n.className.includes("dimmed")).length === 2, "search filter preserves dimmed ancestor chain");

@@ -162,7 +162,7 @@ def _extract_tool_paths(name: str, args: Any, acc: dict[str, Any]) -> None:
             return
 
 
-def _apply_transcript_obj(acc: dict[str, Any], obj: dict[str, Any], agent_id: str, *, parent_cid: str = "") -> None:
+def _apply_transcript_obj(acc: dict[str, Any], obj: dict[str, Any], agent_id: str, *, parent_cid: str = "", is_root: bool = False) -> None:
     prev_ts, ts = acc["last_ts"], str(obj.get("created_at") or "").strip()
     if ts:
         acc["first_ts"], acc["last_ts"] = acc["first_ts"] or ts, ts
@@ -171,7 +171,7 @@ def _apply_transcript_obj(acc: dict[str, Any], obj: dict[str, Any], agent_id: st
     if clean_step is not None:
         acc["last_step_index"] = max(acc["last_step_index"], clean_step)
     step_type, status = str(obj.get("type") or "").strip(), str(obj.get("status") or "").strip()
-    update_root_phase_acc(acc, obj, prev_ts=prev_ts, cur_ts=ts)
+    update_root_phase_acc(acc, obj, prev_ts=prev_ts, cur_ts=ts, require_conception=is_root)
     if prev_ts and ts and is_active_step_gap(step_type, obj.get("content")) and (dt0 := parse_iso_ts(prev_ts)) is not None and (dt1 := parse_iso_ts(ts)) is not None:
         if (d := max(0.0, (dt1 - dt0).total_seconds())) > 0.0:
             t1_ep = dt1.timestamp()
@@ -209,7 +209,7 @@ def _apply_transcript_obj(acc: dict[str, Any], obj: dict[str, Any], agent_id: st
 
 def _read_windowed_transcript(path: Path, agent_id: str, *, parent_cid: str, start_step: int, started_at: str = "") -> dict[str, Any]:
     if start_step <= 0 and not started_at:
-        return _read_jsonl_incremental(path, _TRANSCRIPT_CACHE, _new_transcript_acc, lambda a, o: _apply_transcript_obj(a, o, agent_id, parent_cid=parent_cid))
+        return _read_jsonl_incremental(path, _TRANSCRIPT_CACHE, _new_transcript_acc, lambda a, o: _apply_transcript_obj(a, o, agent_id, parent_cid=parent_cid, is_root=True))
     cache_key = (str(path), start_step, started_at)
     if (sub_cache := _WINDOW_TRANSCRIPT_CACHE.get(cache_key)) is None:
         sub_cache = {}
@@ -233,7 +233,7 @@ def _read_windowed_transcript(path: Path, agent_id: str, *, parent_cid: str, sta
                 return
         elif acc["last_step_index"] < start_step:
             return
-        _apply_transcript_obj(acc, obj, agent_id, parent_cid=parent_cid)
+        _apply_transcript_obj(acc, obj, agent_id, parent_cid=parent_cid, is_root=True)
 
     return _read_jsonl_incremental(path, sub_cache, _new_transcript_acc, _apply_win)
 

@@ -538,9 +538,10 @@ class TestLiveProvider(unittest.TestCase):
                 _write_jsonl(
                     brain / cid / ".system_generated" / "logs" / "transcript.jsonl",
                     [
-                        {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-27T09:00:00Z", "content": f"/gravity-workflow {cid}"},
+                        {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-27T08:59:00Z", "content": f"/gravity-architect spec {cid}"},
+                        {"step_index": 1, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-27T09:00:00Z", "content": f"/gravity-workflow {cid}"},
                         {
-                            "step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-27T09:05:00Z",
+                            "step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-27T09:05:00Z",
                             "model": "gemini-4-neon-high", "input_tokens": 300, "cache_read_tokens": 700, "output_tokens": 100,
                             "tool_calls": [{"name": "edit_file", "args": {"Path": path_arg}}],
                         },

@@ -157,6 +157,24 @@ class TestLivePhases(unittest.TestCase):
         self.assertEqual(live_progress.classify_agent_phase({"id": "verifier-w1", "role": "worker"}), "validation")
         self.assertEqual(live_progress.classify_agent_phase({"type_name": "code_review", "role": "Review"}), "validation")
         self.assertEqual(
+            live_progress.classify_agent_phase({"source": "swarm", "id": "reviewer-gravity", "role": "Swarm Worker (reviewer-gravity)"}),
+            "production",
+        )
+        self.assertEqual(
+            live_progress.classify_agent_phase({"source": "swarm", "id": "verifier-reviewer", "role": "Swarm Worker (verifier-reviewer)"}),
+            "validation",
+        )
+        res_swarm_rev = live_progress.resolve_session_phases(
+            None,
+            agents=[
+                {"id": "coordinator", "depth": 0, "source": "root", "status": "active"},
+                {"id": "reviewer-gravity", "depth": 1, "source": "swarm", "role": "Swarm Worker (reviewer-gravity)", "status": "active", "useful_tokens": 120},
+            ],
+            signals={"has_session": True, "conception": True, "production": True, "last_phase": "production"},
+        )
+        self.assertEqual(res_swarm_rev["current_phase"], "production")
+        self.assertEqual([p["status"] for p in res_swarm_rev["phases"]], ["done", "done", "active", "pending"])
+        self.assertEqual(
             live_progress.classify_agent_phase({
                 "id": "w2", "type_name": "worker", "role": "worker",
                 "phase_signals": {"production": True, "validation": True, "last_phase": "validation"},
@@ -309,16 +327,19 @@ class TestLivePhases(unittest.TestCase):
             # Payload budget <= MAX_PAYLOAD_BYTES even under heavy agents/events
             big_cid = "eeeeeeee-1111-2222-3333-444444444444"
             heavy_steps = [
-                {
-                    "step_index": i,
-                    "type": "PLANNER_RESPONSE",
-                    "status": "DONE",
-                    "created_at": "2026-11-27T12:10:00Z",
-                    "input_tokens": 10,
-                    "output_tokens": 5,
-                    "tool_calls": [{"name": "edit_file", "args": {"Path": f"/tmp/repo/f{i}.py", "Blob": "x" * 200}}],
-                }
-                for i in range(60)
+                {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-27T12:09:55Z", "content": '/gravity-architect "heavy"'},
+                *[
+                    {
+                        "step_index": i,
+                        "type": "PLANNER_RESPONSE",
+                        "status": "DONE",
+                        "created_at": "2026-11-27T12:10:00Z",
+                        "input_tokens": 10,
+                        "output_tokens": 5,
+                        "tool_calls": [{"name": "edit_file", "args": {"Path": f"/tmp/repo/f{i}.py", "Blob": "x" * 200}}],
+                    }
+                    for i in range(1, 61)
+                ],
             ]
             _write_jsonl(brain / big_cid / ".system_generated" / "logs" / "transcript.jsonl", heavy_steps)
             st_big = api.get_live_session_state(
@@ -429,12 +450,22 @@ else:
 
     def test_diagnostic_validation_guard_and_four_phase_ventilation(self) -> None:
         self.assertEqual(live_phases.classify_user_input_phase({"content": "<USER_REQUEST>/gravity-architect \"analyser bug\"</USER_REQUEST>"}), "conception")
-        self.assertEqual(live_phases.classify_user_input_phase({"content": "/gravity-workflow \"lancer cycle\""}), "conception")
-        self.assertEqual(live_phases.classify_user_input_phase({"content": "/grill-me"}), "conception")
+        self.assertEqual(live_phases.classify_user_input_phase({"content": "/gravity-workflow \"lancer cycle\""}), "production")
+        self.assertEqual(live_phases.classify_user_input_phase({"content": "/gravity-workflow quick"}), "production")
+        self.assertEqual(live_phases.classify_user_input_phase({"content": "/gravity-workflow evo \"feat\""}), "production")
+        self.assertEqual(live_phases.classify_user_input_phase({"content": "/gravity-workflow"}), "")
+        self.assertEqual(live_phases.classify_user_input_phase({"content": "/gravity-workflow status"}), "")
+        self.assertEqual(live_phases.classify_user_input_phase({"content": "/gravity-workflow quick status"}), "")
+        self.assertEqual(live_phases.classify_user_input_phase({"content": "/gravity-workflow --no-verify"}), "")
+        self.assertEqual(live_phases.classify_user_input_phase({"content": "/grill-me"}), "")
+        self.assertEqual(live_phases.classify_user_input_phase({"content": "/gravity-architect"}), "")
+        self.assertEqual(live_phases.classify_user_input_phase({"content": "/gravity-architect status"}), "")
+        self.assertEqual(live_phases.classify_user_input_phase({"content": "/gravity-architect task"}), "planification")
         self.assertEqual(live_phases.classify_user_input_phase({"content": "/plan"}), "planification")
+        self.assertEqual(live_phases.classify_write_phase("/tmp/ws/specs/spec.md"), "")
         self.assertEqual(live_phases.classify_tool_phase("exit_plan_mode", {}), "planification")
         self.assertEqual(live_phases.classify_tool_phase("update_steps", {}), "planification")
-        self.assertEqual(live_phases.classify_tool_phase("ask_question", {}), "conception")
+        self.assertEqual(live_phases.classify_tool_phase("ask_question", {}), "")
         self.assertEqual(live_phases.classify_tool_phase("run_command", {"CommandLine": "python3 waves.py --check-waves"}), "planification")
 
         # Anti-jump guard: diagnostic validate.py after exit_plan_mode does NOT jump to validation
@@ -444,7 +475,7 @@ else:
             {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:05Z", "input_tokens": 100, "output_tokens": 20, "tool_calls": [{"name": "exit_plan_mode", "args": {}}]},
             {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:10Z", "input_tokens": 150, "output_tokens": 30, "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 plugin/scripts/validate.py --strict"}}]},
         ):
-            live_provider._apply_transcript_obj(acc_diag, obj, "root-diag")
+            live_provider._apply_transcript_obj(acc_diag, obj, "root-diag", is_root=True)
         self.assertFalse(acc_diag["phase_signals"]["validation"])
         self.assertEqual(acc_diag["phase_signals"]["last_phase"], "planification")
         res_diag = live_progress.resolve_session_phases(
@@ -458,9 +489,41 @@ else:
 
         # --ack-editorial explicitly unlocks validation even without production
         acc_ack = live_provider._new_transcript_acc()
-        live_provider._apply_transcript_obj(acc_ack, {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T10:00:00Z", "content": "/gravity-workflow \"editorial\""}, "root-ack")
-        live_provider._apply_transcript_obj(acc_ack, {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:05Z", "input_tokens": 50, "output_tokens": 10, "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 sync_tracking.py --ack-editorial"}}]}, "root-ack")
+        live_provider._apply_transcript_obj(acc_ack, {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T10:00:00Z", "content": "/gravity-architect \"editorial\""}, "root-ack", is_root=True)
+        live_provider._apply_transcript_obj(acc_ack, {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:05Z", "input_tokens": 50, "output_tokens": 10, "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 sync_tracking.py --ack-editorial"}}]}, "root-ack", is_root=True)
         self.assertTrue(acc_ack["phase_signals"]["validation"])
+
+        # has_swarm_activity: /gravity-workflow does NOT set it, <USER_REQUEST>/swarm and swarm tool DO
+        acc_wf_sw = live_provider._new_transcript_acc()
+        live_provider._apply_transcript_obj(acc_wf_sw, {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T10:00:00Z", "content": "/gravity-workflow \"lancer cycle\""}, "root-wf", is_root=True)
+        self.assertFalse(acc_wf_sw["has_swarm_activity"])
+        live_provider._apply_transcript_obj(acc_wf_sw, {"step_index": 1, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T10:00:05Z", "content": "<USER_REQUEST>/swarm go</USER_REQUEST>"}, "root-wf", is_root=True)
+        self.assertTrue(acc_wf_sw["has_swarm_activity"])
+
+        # Anti-regression & validation -> production remediation
+        acc_reg = live_provider._new_transcript_acc()
+        for obj in (
+            {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T10:00:00Z", "content": "/gravity-architect \"monotone\""},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:05Z", "input_tokens": 50, "output_tokens": 10, "tool_calls": [{"name": "edit_file", "args": {"Path": "/tmp/ws/a.py"}}]},
+            {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:10Z", "input_tokens": 50, "output_tokens": 10, "tool_calls": [{"name": "update_steps", "args": {}}]},
+        ):
+            live_provider._apply_transcript_obj(acc_reg, obj, "root-reg", is_root=True)
+        self.assertEqual(acc_reg["phase_signals"]["last_phase"], "production")
+        self.assertFalse(acc_reg["phase_signals"]["planification"])
+        live_provider._apply_transcript_obj(acc_reg, {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:15Z", "input_tokens": 50, "output_tokens": 10, "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 -m unittest discover -s tests"}}]}, "root-reg", is_root=True)
+        self.assertEqual(acc_reg["phase_signals"]["last_phase"], "validation")
+        live_provider._apply_transcript_obj(acc_reg, {"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:20Z", "input_tokens": 50, "output_tokens": 10, "tool_calls": [{"name": "update_steps", "args": {}}]}, "root-reg", is_root=True)
+        self.assertEqual(acc_reg["phase_signals"]["last_phase"], "validation")
+        live_provider._apply_transcript_obj(acc_reg, {"step_index": 5, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:25Z", "input_tokens": 50, "output_tokens": 10, "tool_calls": [{"name": "edit_file", "args": {"Path": "/tmp/ws/fix.py"}}]}, "root-reg", is_root=True)
+        self.assertEqual(acc_reg["phase_signals"]["last_phase"], "production")
+        res_rem = live_progress.resolve_session_phases(
+            None,
+            agents=[live_provider._build_agent_entry(agent_id="root-reg", cid="r1", role="Session racine", type_name="root", status="active", acc=acc_reg, model_hint="m", workspace="gravity", workspace_kind="code", task_title="", depth=0, source="root")],
+            signals=acc_reg["phase_signals"],
+            root_phase_metrics=acc_reg["phase_metrics"],
+        )
+        self.assertEqual(res_rem["current_phase"], "production")
+        self.assertEqual([p["status"] for p in res_rem["phases"]], ["done", "done", "active", "pending"])
 
         # Full 4-phase ventilation preserves Conception/Planification tokens & caps duration deltas at 120s
         acc_full = live_provider._new_transcript_acc()
@@ -471,10 +534,11 @@ else:
             {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:10:20Z", "input_tokens": 500, "cache_read_tokens": 1000, "output_tokens": 150, "tool_calls": [{"name": "edit_file", "args": {"Path": "/tmp/gravity/plugin/mod.py"}}]},
             {"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:10:30Z", "input_tokens": 100, "cache_read_tokens": 400, "output_tokens": 50, "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 -m unittest discover -s tests"}}]},
         ):
-            live_provider._apply_transcript_obj(acc_full, obj, "root-full")
+            live_provider._apply_transcript_obj(acc_full, obj, "root-full", is_root=True)
         root_ag = live_provider._build_agent_entry(agent_id="root-full", cid="f1", role="Session racine", type_name="root", status="done", acc=acc_full, model_hint="m", workspace="gravity", workspace_kind="code", task_title="", depth=0, source="root")
         res_full = live_progress.resolve_session_phases(None, agents=[root_ag], signals=acc_full["phase_signals"], root_phase_metrics=acc_full["phase_metrics"])
         self.assertEqual(res_full["current_phase"], "validation")
+        self.assertEqual(root_ag["phases"], ["conception", "planification", "production", "validation"])
         by_id = {p["id"]: p for p in res_full["phases"]}
         self.assertEqual((by_id["conception"]["useful_tokens"], by_id["conception"]["duration_s"], by_id["conception"]["agents"]), (400, 5.0, 1))
         self.assertEqual((by_id["planification"]["useful_tokens"], by_id["planification"]["duration_s"], by_id["planification"]["agents"]), (250, 120.0, 1))
@@ -485,6 +549,32 @@ else:
         # Backward compatibility when root_phase_metrics=None
         res_compat = live_progress.build_live_phases(None, agents=[root_ag], signals=acc_full["phase_signals"])
         self.assertEqual({p["id"]: p["useful_tokens"] for p in res_compat["phases"]}, {"conception": 0, "planification": 0, "production": 0, "validation": 1450})
+
+    def test_cas_b_lock_without_conception(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _clean_env(), clear=True):
+            tmp_path = Path(tmp)
+            brain, g_home = tmp_path / "brain", tmp_path / "gravity"
+            m_home, wf_home, plugins_root = g_home / "metrics", g_home / "workflow", tmp_path / "plugins"
+            m_home.mkdir(parents=True)
+            wf_home.mkdir(parents=True)
+            _write_wf_spi_plugin(plugins_root)
+            (wf_home / "stub_wf.json").write_text(json.dumps({"stage": "workflow:building", "progress": "1/2"}), encoding="utf-8")
+
+            cid = "ffffffff-1111-2222-3333-444444444444"
+            _write_jsonl(brain / cid / ".system_generated" / "logs" / "transcript.jsonl", [
+                {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T09:00:00Z", "content": '/gravity-workflow "lancer cycle"'},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T09:00:10Z", "input_tokens": 300, "output_tokens": 60, "tool_calls": [{"name": "edit_file", "args": {"Path": "/tmp/ws/specs/spec.md"}}]},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T09:00:20Z", "input_tokens": 250, "output_tokens": 50, "tool_calls": [{"name": "update_steps", "args": {}}]},
+                {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T09:00:30Z", "input_tokens": 400, "output_tokens": 80, "tool_calls": [{"name": "edit_file", "args": {"Path": "/tmp/ws/plugin/mod.py"}}]},
+                {"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T09:00:40Z", "input_tokens": 150, "output_tokens": 30, "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 plugin/scripts/validate.py --strict"}}]},
+            ])
+            st = api.get_live_session_state(
+                session_id=cid, gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root]
+            )
+            self.assertEqual(st["current_phase"], "conception")
+            self.assertEqual([p["status"] for p in st["phases"]], ["pending", "pending", "pending", "pending"])
+            for ph in st["phases"]:
+                self.assertEqual((ph["tokens"], ph["useful_tokens"], ph["agents"], ph["duration_s"]), (0, 0, 0, 0.0))
 
     def test_active_step_gap_intervals_and_root_phase_duration_exclusion(self) -> None:
         self.assertFalse(live_phases.is_active_step_gap("USER_INPUT", "hello"))

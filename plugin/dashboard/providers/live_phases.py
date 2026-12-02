@@ -29,8 +29,13 @@ _VALIDATION_CMD_RE = re.compile(
     re.IGNORECASE,
 )
 _PLAN_CMD_RE = re.compile(r"\bwaves\.py\b", re.IGNORECASE)
-_PLAN_PROMPT_RE = re.compile(r"^/(?:plan(?::[a-z0-9_-]+)?|gravity-architect(?::gravity-architect)?\s+(?:handoff|tasks|plan))\b", re.IGNORECASE)
-_CONCEPTION_PROMPT_RE = re.compile(r"^/(?:grill-me(?::[a-z0-9_-]+)?|gravity-architect(?::gravity-architect)?|gravity-workflow(?::gravity-workflow)?)(?:\s|$)", re.IGNORECASE)
+_PLAN_PROMPT_RE = re.compile(r"^/(?:plan(?::[a-z0-9_-]+)?|gravity-architect(?::gravity-architect)?\s+(?:handoff|tasks?|plan))\b", re.IGNORECASE)
+_CONCEPTION_PROMPT_RE = re.compile(r"^/gravity-architect(?::gravity-architect)?(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
+_ARCH_EXCLUDED_SUBCMDS: frozenset[str] = frozenset({"init", "add", "sync", "status", "archive", "audit", "help"})
+_GRAVITY_WF_ONLY_RE = re.compile(r"^/gravity-workflow(?::gravity-workflow)?(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
+_WF_EXCLUDED_SUBCMDS: frozenset[str] = frozenset({"status", "evals", "init", "help"})
+_WF_MODE_PREFIXES: frozenset[str] = frozenset({"evo", "quick", "standard", "deep"})
+_WF_PREFIXES: frozenset[str] = _WF_MODE_PREFIXES | frozenset({"--no-verify", "unsafe", "slow", "fast"})
 _SWARM_PROMPT_RE = re.compile(r"^/swarm(?::[a-z0-9_-]+)?(?:\s|$)", re.IGNORECASE)
 _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL | re.IGNORECASE)
 _OWN_TASK_SENDER_RE = re.compile(r"\bsender=[^\s]+/task-\d+\b")
@@ -65,7 +70,7 @@ def classify_write_phase(raw_path: str) -> str:
     if not norm:
         return ""
     if "/specs/" in norm or norm.startswith("specs/"):
-        return "conception"
+        return ""
     if "/tasks/" in norm or norm.startswith("tasks/"):
         return "planification"
     base = norm.rsplit("/", 1)[-1]
@@ -89,9 +94,30 @@ def classify_tool_phase(name: str, args: Any) -> str:
         return "planification" if _PLAN_CMD_RE.search(cmd) else ""
     if lname in ("update_steps", "exit_plan_mode"):
         return "planification"
-    if lname == "ask_question":
-        return "conception"
     return "production" if lname in ("swarm", "run_workflow") else ""
+
+
+def _extract_user_prompt(raw: str) -> str:
+    req_m = _USER_REQ_RE.search(raw)
+    return normalize_user_prompt(req_m.group(1) if req_m else raw)
+
+
+def _is_non_consultative_arch(text: str) -> bool:
+    if (m := _CONCEPTION_PROMPT_RE.match(text)) is None:
+        return False
+    tokens = [t.lower() for t in (m.group(1) or "").split()]
+    return bool(tokens) and tokens[0] not in _ARCH_EXCLUDED_SUBCMDS
+
+
+def _is_non_consultative_wf(text: str) -> bool:
+    if (m := _GRAVITY_WF_ONLY_RE.match(text)) is None:
+        return False
+    tokens = [t.lower() for t in (m.group(1) or "").split()]
+    idx = 0
+    while idx < len(tokens) and tokens[idx] in _WF_PREFIXES:
+        idx += 1
+    rem = tokens[idx:]
+    return any(t in _WF_MODE_PREFIXES for t in tokens) if not rem else (rem[0] not in _WF_EXCLUDED_SUBCMDS)
 
 
 def classify_user_input_phase(obj: dict[str, Any]) -> str:
@@ -99,25 +125,32 @@ def classify_user_input_phase(obj: dict[str, Any]) -> str:
     raw = str(obj.get("content") or "").strip()
     if not raw or "<SYSTEM_MESSAGE>" in raw:
         return ""
-    req_m = _USER_REQ_RE.search(raw)
-    text = normalize_user_prompt(req_m.group(1) if req_m else raw)
+    text = _extract_user_prompt(raw)
     if not text:
         return ""
     if _PLAN_PROMPT_RE.match(text):
         return "planification"
-    if _CONCEPTION_PROMPT_RE.match(text):
+    if _is_non_consultative_arch(text):
         return "conception"
-    return "production" if _SWARM_PROMPT_RE.match(text) else ""
+    return "production" if (_SWARM_PROMPT_RE.match(text) or _is_non_consultative_wf(text)) else ""
 
 
 def _is_ack_editorial_tool(name: str, args: Any) -> bool:
     return name.lower() in ("run_command", "execute_command") and isinstance(args, dict) and "--ack-editorial" in str(args.get("CommandLine") or args.get("command") or "").lower()
 
 
-def _record_phase_signal(ps: dict[str, Any], phase: str, *, allow_validation: bool = False) -> None:
-    if phase in PHASE_INDEX and (phase != "validation" or allow_validation or ps.get("production")):
-        ps[phase] = True
-        ps["last_phase"] = phase
+def _record_phase_signal(ps: dict[str, Any], phase: str, *, allow_validation: bool = False, require_conception: bool = False) -> None:
+    if phase not in PHASE_INDEX:
+        return
+    if require_conception and phase != "conception" and not ps.get("conception"):
+        return
+    if phase == "validation" and not (allow_validation or ps.get("production")):
+        return
+    cur = normalize_phase_id(ps.get("last_phase"))
+    if cur and PHASE_INDEX[phase] < PHASE_INDEX[cur] and not (cur == "validation" and phase == "production"):
+        return
+    ps[phase] = True
+    ps["last_phase"] = phase
 
 
 def is_active_step_gap(step_type: str, content: Any) -> bool:
@@ -161,7 +194,7 @@ def intervals_duration_s(intervals: Sequence[tuple[float, float]]) -> float:
     return sum(e - s for s, e in merge_active_intervals((intervals,))) if intervals else 0.0
 
 
-def update_root_phase_acc(acc: dict[str, Any], obj: dict[str, Any], *, prev_ts: str = "", cur_ts: str = "") -> str:
+def update_root_phase_acc(acc: dict[str, Any], obj: dict[str, Any], *, prev_ts: str = "", cur_ts: str = "", require_conception: bool = False) -> str:
     """Incrementally update `phase_signals` and `phase_metrics` on `acc` for one transcript step."""
     ps = acc.setdefault("phase_signals", new_phase_signals())
     pm = acc.setdefault("phase_metrics", new_phase_metrics())
@@ -170,8 +203,9 @@ def update_root_phase_acc(acc: dict[str, Any], obj: dict[str, Any], *, prev_ts: 
 
     if step_type == "USER_INPUT":
         cand = classify_user_input_phase(obj)
-        _record_phase_signal(ps, cand)
-        if cand == "production" or _SWARM_PROMPT_RE.match(normalize_user_prompt(str(obj.get("content") or ""))):
+        _record_phase_signal(ps, cand, require_conception=require_conception)
+        raw_u = str(obj.get("content") or "").strip()
+        if raw_u and "<SYSTEM_MESSAGE>" not in raw_u and _SWARM_PROMPT_RE.match(_extract_user_prompt(raw_u)):
             acc["has_swarm_activity"] = True
     elif step_type == "PLANNER_RESPONSE":
         for tc in (obj.get("tool_calls") if isinstance(obj.get("tool_calls"), list) else []):
@@ -180,9 +214,11 @@ def update_root_phase_acc(acc: dict[str, Any], obj: dict[str, Any], *, prev_ts: 
             tname, targs = str(tc["name"]).strip(), tc.get("args")
             if tname.lower() in ("swarm", "post_message", "swarm_wait"):
                 acc["has_swarm_activity"] = True
-            _record_phase_signal(ps, classify_tool_phase(tname, targs), allow_validation=_is_ack_editorial_tool(tname, targs))
+            _record_phase_signal(ps, classify_tool_phase(tname, targs), allow_validation=_is_ack_editorial_tool(tname, targs), require_conception=require_conception)
 
     step_phase = normalize_phase_id(ps.get("last_phase")) or "conception"
+    if require_conception and not ps.get("conception"):
+        return step_phase
     if step_type == "PLANNER_RESPONSE":
         in_t, cache_t, out_t = max(0, int(obj.get("input_tokens") or 0)), max(0, int(obj.get("cache_read_tokens") or 0)), max(0, int(obj.get("output_tokens") or 0))
         useful_t = in_t + out_t
@@ -222,11 +258,16 @@ def apply_phase_buckets(
         )
         if is_root and has_root_pm:
             assert root_phase_metrics is not None
+            touched: list[str] = []
             for pid in PHASE_IDS:
                 pm = root_phase_metrics.get(pid) or {}
                 u, t, c, d = max(0, int(pm.get("useful_tokens") or 0)), max(0, int(pm.get("tokens") or 0)), max(0, int(pm.get("llm_calls") or 0)), max(0.0, float(pm.get("duration_s") or 0.0))
+                if u or t or c:
+                    touched.append(pid)
                 if u or t or c or d > 0.0:
                     _add_bucket(buckets[PHASE_INDEX[pid]], agents_inc=1 if (u or t or c) else 0, useful=u, tokens=t, duration_s=d)
+            if touched:
+                ag["phases"] = touched
             continue
         useful = max(0, int(ag.get("useful_tokens") or 0))
         tot = max(0, int(ag.get("total_tokens") or 0)) if ag.get("total_tokens") is not None else (useful + max(0, int(ag.get("cache_read_tokens") or 0)))

@@ -149,7 +149,7 @@ const pf=String(phaseFilter||"").trim().toLowerCase(),q=String(searchQuery||"").
 const directMatch=new Set(),keepKeys=new Set();
 (tree.nodes||[]).forEach((n)=>{
 const ag=n.ag||{},ph=String(ag.phase||"").trim().toLowerCase();
-const pOk=!pf||ph===pf;
+const pOk=!pf||ph===pf||(Array.isArray(ag.phases)&&ag.phases.includes(pf));
 const qOk=!q||[ag.role,ag.name,ag.type_name,ag.phase,resolveAgentModel(ag),ag.source,ag.workspace,ag.task_title,ag.id].some((v)=>String(v||"").toLowerCase().includes(q));
 if(pOk&&qOk){directMatch.add(n.key);for(let cur=n;cur;cur=cur.parent)keepKeys.add(cur.key)}
 });
