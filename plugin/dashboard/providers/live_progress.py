@@ -493,6 +493,8 @@ def classify_agent_phase(agent_or_meta: Optional[dict[str, Any]] = None, *, defa
         return explicit
 
     raw_fields = (str(meta.get("type_name") or "").strip().lower(), str(meta.get("role") or "").strip().lower(), str(meta.get("id") or meta.get("agent_id") or "").strip().lower())
+    if raw_fields[0] in ("research", "explorer", "explore"):
+        return "conception"
     tokens: set[str] = set()
     for field in raw_fields:
         if field:
@@ -512,19 +514,19 @@ def classify_agent_phase(agent_or_meta: Optional[dict[str, Any]] = None, *, defa
     return normalize_phase_id(default) or "production"
 
 
-def _ingest_wf_phase_signals(wf_state: Optional[dict[str, Any]], reached: list[bool], active_hint: list[bool], done_hint: list[bool], error_hint: list[bool]) -> bool:
+def _ingest_wf_phase_signals(wf_state: Optional[dict[str, Any]], reached: list[bool], active_hint: list[bool], done_hint: list[bool], error_hint: list[bool]) -> tuple[bool, bool]:
     if not isinstance(wf_state, dict):
-        return False
+        return False, False
     stage = str(wf_state.get("stage") or "").strip().lower()
     wf_active = wf_state.get("is_active") if isinstance(wf_state.get("is_active"), bool) else (stage not in ("", "idle"))
-    wf_all_done = False
+    wf_all_done = wf_term_err = False
     if stage not in ("", "idle"):
         if stage in ("done", "completed", "workflow:done"):
             wf_all_done = True
             for i in range(4):
                 reached[i] = done_hint[i] = True
         elif any(t in stage for t in ("refused", "timeout", "escalated", "unsafe_done")) or stage in ("error", "failed"):
-            reached[3] = error_hint[3] = True
+            wf_term_err = reached[3] = error_hint[3] = True
         elif any(t in stage for t in ("review", "remediation", "verif", "validat")):
             reached[3] = active_hint[3] = True
         elif any(t in stage for t in ("build", "prod", "swarm", "execut")):
@@ -549,7 +551,7 @@ def _ingest_wf_phase_signals(wf_state: Optional[dict[str, Any]], reached: list[b
                 reached[idx] = error_hint[idx] = True
     if wf_active and not any(reached):
         reached[0] = active_hint[0] = True
-    return wf_all_done
+    return wf_all_done, wf_term_err
 
 
 def _ingest_architect_phase_signals(architect_state: Optional[dict[str, Any]], reached: list[bool], active_hint: list[bool], done_hint: list[bool], error_hint: list[bool]) -> None:
@@ -587,7 +589,7 @@ def build_live_phases(
         for pid, idx in _PHASE_INDEX.items():
             if signals.get(pid) and not (pid == "validation" and last_sig_phase == "production"):
                 reached[idx] = True
-    wf_all_done = _ingest_wf_phase_signals(wf_state, reached, active_hint, done_hint, error_hint)
+    wf_all_done, wf_term_err = _ingest_wf_phase_signals(wf_state, reached, active_hint, done_hint, error_hint)
     _ingest_architect_phase_signals(architect_state, reached, active_hint, done_hint, error_hint)
 
     root_error = False
@@ -608,20 +610,14 @@ def build_live_phases(
         elif ag_st == "done":
             done_hint[idx] = True
 
+    if not is_archived and not wf_all_done and not wf_term_err and not reached[2]:
+        reached[3] = False
     has_session = bool(agents) or bool((signals or {}).get("has_session"))
     if is_archived or (wf_all_done and not any(active_hint) and not any(error_hint)):
         cur_idx, statuses = 3, ["done", "done", "done", "done"]
     elif any(reached):
         cur_idx = max(i for i, flag in enumerate(reached) if flag)
-        statuses = [
-            "done" if i < cur_idx else (
-                "pending" if i > cur_idx else (
-                    "error" if ((error_hint[i] or root_error) and not active_hint[i])
-                    else ("done" if (wf_all_done and done_hint[i] and not active_hint[i]) else "active")
-                )
-            )
-            for i in range(4)
-        ]
+        statuses = ["done" if i < cur_idx else ("pending" if i > cur_idx else ("error" if ((error_hint[i] or root_error) and not active_hint[i]) else ("done" if (wf_all_done and done_hint[i] and not active_hint[i]) else "active"))) for i in range(4)]
     elif has_session:
         cur_idx, statuses = 0, ["error" if root_error else "active", "pending", "pending", "pending"]
     else:
@@ -630,10 +626,7 @@ def build_live_phases(
     current_phase = PHASE_IDS[cur_idx]
     if sync_root_phase and not is_archived and agents and isinstance(agents[0], dict) and (agents[0].get("depth") == 0 or agents[0].get("source") == "root"):
         agents[0]["phase"] = current_phase
-    buckets: list[dict[str, Any]] = [
-        {"id": pid, "label": label, "status": statuses[idx], "tokens": 0, "useful_tokens": 0, "agents": 0, "duration_s": 0.0}
-        for idx, (pid, label) in enumerate(CYCLE_PHASES)
-    ]
+    buckets: list[dict[str, Any]] = [{"id": pid, "label": label, "status": statuses[idx], "tokens": 0, "useful_tokens": 0, "agents": 0, "duration_s": 0.0} for idx, (pid, label) in enumerate(CYCLE_PHASES)]
     apply_phase_buckets(
         buckets, agents, current_phase=current_phase, is_archived=is_archived,
         classify_fn=classify_agent_phase, root_phase_metrics=root_phase_metrics,

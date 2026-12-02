@@ -153,6 +153,8 @@ class TestLivePhases(unittest.TestCase):
 
     def test_classify_agent_phase_and_build_agent_entry(self) -> None:
         self.assertEqual(live_progress.classify_agent_phase({"type_name": "explore", "role": "Reader"}), "conception")
+        self.assertEqual(live_progress.classify_agent_phase({"type_name": "research", "role": "Anchor & Budget Verifier"}), "conception")
+        self.assertEqual(live_progress.classify_agent_phase({"type_name": "explorer", "role": "Code Auditor & Verifier"}), "conception")
         self.assertEqual(live_progress.classify_agent_phase({"type_name": "planner", "role": "Wave Planner"}), "planification")
         self.assertEqual(live_progress.classify_agent_phase({"id": "verifier-w1", "role": "worker"}), "validation")
         self.assertEqual(live_progress.classify_agent_phase({"type_name": "code_review", "role": "Review"}), "validation")
@@ -624,6 +626,45 @@ else:
         self.assertEqual(ag["duration_s"], 145.0)
         self.assertEqual(ag["lifespan_s"], 1120.0)
         self.assertEqual(ag["idle_gap_s"], 975.0)
+
+    def test_validation_phase_blocked_without_production_and_research_priority(self) -> None:
+        # research/explorer subagent with Verifier role stays conception and never triggers validation
+        res_research = live_progress.build_live_phases(
+            None,
+            agents=[
+                {"id": "coord", "depth": 0, "source": "root", "status": "active"},
+                {"id": "res-1", "depth": 1, "source": "subagent", "type_name": "research", "role": "Anchor & Budget Verifier", "status": "active", "useful_tokens": 120},
+            ],
+            signals={"has_session": True, "conception": True, "last_phase": "conception"},
+        )
+        self.assertEqual(res_research["current_phase"], "conception")
+        self.assertEqual([p["status"] for p in res_research["phases"]], ["active", "pending", "pending", "pending"])
+
+        # Even if a verifier agent, signal, workflow review or architect state reports validation without production, validation stays blocked
+        res_blocked = live_progress.build_live_phases(
+            {"available": True, "stage": "workflow:review", "nodes": {"planner": "done", "reviewer": "running"}},
+            architect_state={"current_phase": "validation", "cycle_phases": [{"id": "conception", "status": "done"}, {"id": "validation", "status": "active"}]},
+            agents=[
+                {"id": "coord", "depth": 0, "source": "root", "status": "active"},
+                {"id": "ver-1", "depth": 1, "source": "subagent", "type_name": "verifier", "role": "Verifier", "status": "error", "useful_tokens": 80},
+            ],
+            signals={"has_session": True, "conception": True, "planification": True, "validation": True, "last_phase": "validation"},
+        )
+        self.assertEqual(res_blocked["current_phase"], "planification")
+        self.assertEqual([p["status"] for p in res_blocked["phases"]], ["done", "active", "pending", "pending"])
+
+        # Once production is reached, validation unlocks normally
+        res_ok = live_progress.build_live_phases(
+            None,
+            agents=[
+                {"id": "coord", "depth": 0, "source": "root", "status": "active"},
+                {"id": "b-1", "depth": 1, "source": "swarm", "role": "builder", "status": "done", "useful_tokens": 200},
+                {"id": "v-1", "depth": 1, "source": "swarm", "role": "verifier", "status": "active", "useful_tokens": 100},
+            ],
+            signals={"has_session": True, "conception": True, "production": True, "validation": True, "last_phase": "validation"},
+        )
+        self.assertEqual(res_ok["current_phase"], "validation")
+        self.assertEqual([p["status"] for p in res_ok["phases"]], ["done", "done", "done", "active"])
 
 
 if __name__ == "__main__":

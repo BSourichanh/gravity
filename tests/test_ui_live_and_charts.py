@@ -759,6 +759,31 @@ assert(metLegInspTxt.includes("2 min 30 s") && !metLegInspTxt.includes("mural"),
 state.sessionTarget = "";
 state.sessionDetail = null;
 
+// Metrics purge slide-over: header button, 4 scopes, inline confirm danger, and reset
+state.metricsPurgeOpen = false;
+state.metricsPurgeScope = "";
+const purgeHeaderBox = makeNode("div");
+renderMetricsUnifiedView(purgeHeaderBox);
+const purgeOpenBtn = findAll(purgeHeaderBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "open-metrics-purge");
+assert(purgeOpenBtn.length === 1 && collectText(purgeOpenBtn[0]).includes("Vider les données"), "open-metrics-purge button rendered in Historique header");
+
+state.metricsPurgeOpen = true;
+const purgeSlideBox = makeNode("div");
+renderMetricsUnifiedView(purgeSlideBox);
+const purgeScopes = findAll(purgeSlideBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "ask-metrics-purge").map((n) => n.attrs["data-scope"]);
+assert(purgeScopes.join(",") === "history,pending,ignored,all", "purge slide-over renders all 4 scopes");
+assert(findAll(purgeSlideBox, (n) => n.className && n.className.includes("inline-confirm")).length === 0, "no inline-confirm before scope selection");
+
+state.metricsPurgeScope = "history";
+const purgeConfBox = makeNode("div");
+renderMetricsUnifiedView(purgeConfBox);
+const purgeInline = findAll(purgeConfBox, (n) => n.className && n.className.includes("inline-confirm") && n.className.includes("danger"));
+assert(purgeInline.length === 1 && collectText(purgeInline[0]).includes("Confirmer purge"), "inline danger confirm rendered for selected purge scope");
+const purgeConfBtn = findAll(purgeInline[0], (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "confirm-metrics-purge" && n.attrs["data-scope"] === "history");
+assert(purgeConfBtn.length === 1, "confirm-metrics-purge button targets history scope");
+state.metricsPurgeOpen = false;
+state.metricsPurgeScope = "";
+
 console.log(JSON.stringify({ ok: true }));
 """
 
@@ -807,6 +832,8 @@ class TestUiLiveAndCharts(unittest.TestCase):
             "navigateTo", "applyHostContext", "openMarkdownFile",
         ):
             self.assertIn(js_symbol, html)
+        for purge_tok in ("open-metrics-purge", "ask-metrics-purge", "confirm-metrics-purge", "Vider les données", "history", "pending", "ignored"):
+            self.assertIn(purge_tok, html)
 
     def test_app_controller_and_live_view_contracts(self) -> None:
         self.assertNotIn("pollInFlight", APP_JS)
@@ -817,6 +844,7 @@ class TestUiLiveAndCharts(unittest.TestCase):
             "metricsLimit", "open-live-session", "live-reset-session", "metrics-load-more", "isLiveArchived",
             "CSS.escape", "ev.source", "ui/resource-teardown", "cleanupResources", "retry-toast",
             "filter-live-events", "aria-labelledby", "APP_VERSION", "fullConversation", "toggle-live-full", "full_conversation",
+            "open-metrics-purge", "ask-metrics-purge", "cancel-metrics-purge", "confirm-metrics-purge", "metricsPurgeOpen",
         ):
             self.assertIn(token, APP_JS)
         self.assertIn("data-freshness", LIVE_VIEWS_JS)
@@ -1319,6 +1347,48 @@ const window = {
   (docListeners.click || []).forEach((fn) => fn({ target: tabBtn }));
   if (state.slideOver !== null || state.sessionTarget !== "") {
     throw new Error("select-tab did not clear metrics slideOver/sessionTarget");
+  }
+
+  // Test metrics purge UI handlers: open, ask, cancel, invalid scope fail-closed, confirm purge -> invalidate state.live & reset selectedSessionId
+  state.activeTab = "metrics";
+  state.live = { signature: "stale-live-sig", available: true };
+  state.liveUi.selectedSessionId = "cid-old-selected";
+  CLICK_HANDLERS["open-metrics-purge"]();
+  if (!state.metricsPurgeOpen || state.metricsPurgeScope !== "") {
+    throw new Error("open-metrics-purge failed to open purge state");
+  }
+  const askAllBtn = mkNode("button");
+  askAllBtn.setAttribute("data-scope", "all");
+  CLICK_HANDLERS["ask-metrics-purge"](askAllBtn);
+  if (state.metricsPurgeScope !== "all") throw new Error("ask-metrics-purge failed to set scope");
+  CLICK_HANDLERS["cancel-metrics-purge"]();
+  if (state.metricsPurgeScope !== "") throw new Error("cancel-metrics-purge failed to reset scope");
+
+  calls.length = 0;
+  const badPurgeBtn = mkNode("button");
+  badPurgeBtn.setAttribute("data-scope", "invalid-scope");
+  CLICK_HANDLERS["confirm-metrics-purge"](badPurgeBtn);
+  if (calls.length !== 0) throw new Error("confirm-metrics-purge accepted invalid scope");
+
+  const confPurgeBtn = mkNode("button");
+  confPurgeBtn.setAttribute("data-scope", "history");
+  CLICK_HANDLERS["confirm-metrics-purge"](confPurgeBtn);
+  await new Promise((r) => setTimeout(r, 30));
+  const purgeCall = calls.find((c) => c.name === "gravity_metrics_action" && c.args.action === "purge");
+  if (!purgeCall || purgeCall.args.scope !== "history" || purgeCall.args.confirm !== true) {
+    throw new Error("confirm-metrics-purge did not dispatch gravity_metrics_action purge with scope and confirm=true");
+  }
+  if (state.metricsPurgeOpen || state.metricsPurgeScope !== "" || state.slideOver !== null) {
+    throw new Error("purge success did not close slide-over state");
+  }
+  if (state.liveUi.selectedSessionId !== "") {
+    throw new Error("purge success did not reset state.liveUi.selectedSessionId");
+  }
+  if (!calls.some((c) => c.name === "gravity_get_metrics_state") || !calls.some((c) => c.name === "gravity_get_live_session")) {
+    throw new Error("purge success did not refresh both metrics and live state");
+  }
+  if (!state.live || state.live.signature !== "live-sig") {
+    throw new Error("purge success did not replace stale state.live");
   }
 
   console.log(JSON.stringify({ ok: true }));

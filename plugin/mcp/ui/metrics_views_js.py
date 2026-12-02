@@ -13,7 +13,8 @@ const _d=(c,t,a)=>el("div",c,t,a),_s=(c,t,a)=>el("span",c,t,a),_actBtn=_vb;
 const _cli=(a,c,t,ex)=>Object.assign({"data-cli-action":a,"data-cid":c,"data-target":t},ex||{});
 const _updLbl=(dc)=>dc>0?("Mettre à jour (+"+dc+" appels)"):"Mettre à jour";
 const _updAttrs=(cid,tg,lbl,sl)=>{const a=_cli("update",cid,tg);if(lbl)a["data-label"]=lbl;if(sl){a["data-slug"]=sl;a["data-detail-slug"]=sl}return a};
-const _clearMetricsSlideState=()=>Object.assign(state,{sessionTarget:"",sessionDetail:null,sessionEditOpen:false,sessionDeleteConfirm:false,pendingDeleteTarget:"",auditTarget:"",auditData:null});
+const _clearMetricsSlideState=()=>Object.assign(state,{sessionTarget:"",sessionDetail:null,sessionEditOpen:false,sessionDeleteConfirm:false,pendingDeleteTarget:"",auditTarget:"",auditData:null,metricsPurgeOpen:false,metricsPurgeScope:""});
+const PURGE_SCOPES=[["history","Historique & rapports","Vide history.jsonl, supprime rapports et régénère METRICS.md."],["pending","File À enregistrer & orphelines","Supprime captures orphelines/inactives et masque l'antérieur."],["ignored","Sessions ignorées","Vide ignored.json sans réapparition."],["all","Tout réinitialiser","Purge historique, rapports, file À enregistrer, ignorées et méta (hors brain/)."]];
 function _mkSel(id,lbl,items,val){
 const s=el("select","select",null,{id,"aria-label":lbl});
 items.forEach(([v,t])=>{const o=el("option",null,t,{value:v});if(v===val)o.selected=true;s.appendChild(o)});return s;
@@ -236,9 +237,23 @@ if(!ad||!ad.found){reader.appendChild(_d("notice warn",(ad&&ad.error)||"Audit in
 const meta=_d("actions-row");if(ad.verdict)meta.appendChild(makeBadge(ad.verdict,ad.verdict_tone||""));if(ad.workspace)meta.appendChild(_s("pill",ad.workspace));if(ad.date)meta.appendChild(_s("mono",ad.date));reader.appendChild(meta);
 reader.appendChild(_renderAuditMd(ad.content||""));
 }
+function _populatePurgeSlideOver(drawer,met,includeHeader){
+if(includeHeader){const h=_ph();h.appendChild(_pt("Vider les données"));h.appendChild(_actBtn("Fermer","close-metrics-purge"));drawer.appendChild(h)}
+drawer.appendChild(_d("notice info","Dossier brain/ en lecture seule ; sessions purgées masquées sauf nouvelle activité."));
+const recs=(met&&met.records)||[],pend=(met&&met.pending_sessions)||[],ign=(met&&met.ignored_sessions)||[],totM=Number((met&&met.total_matching)!=null?met.total_matching:recs.length);
+const cnts={history:totM+" enr.",pending:pend.length+" en att.",ignored:ign.length+" ign.",all:(totM+pend.length+ign.length)+" total"};
+PURGE_SCOPES.forEach(([sc,lbl,desc])=>{
+const box=_d("drawer"),hd=_ph(),lt=_ar();lt.appendChild(_d("agent-role",lbl));lt.appendChild(_s("pill",cnts[sc]||""));hd.appendChild(lt);
+const btn=_actBtn("Vider","ask-metrics-purge",{"data-scope":sc},"btn-danger");if(state.metricsActionInFlight)btn.disabled=true;
+hd.appendChild(btn);box.appendChild(hd);box.appendChild(_d("preview-text",desc));
+if(state.metricsPurgeScope===sc)box.appendChild(renderInlineConfirm({danger:true,message:"Confirmer : "+lbl+" ?",confirmLabel:"Confirmer purge",cancelLabel:"Annuler",confirmAttrs:{"data-action":"confirm-metrics-purge","data-scope":sc},cancelAttrs:{"data-action":"cancel-metrics-purge"}}));
+drawer.appendChild(box);
+});
+}
 function _syncMetricsSlideOver(container,met){
 const hasHost=_hasSlideOverHost();let title="",renderFn=null;
-if(state.auditTarget||state.auditLoading){title=(state.auditData&&state.auditData.title)?state.auditData.title:"Lecture de l'audit";renderFn=(p,i)=>_populateAuditSlideOver(p,i)}
+if(state.metricsPurgeOpen){title="Vider les données";renderFn=(p,i)=>_populatePurgeSlideOver(p,met,i)}
+else if(state.auditTarget||state.auditLoading){title=(state.auditData&&state.auditData.title)?state.auditData.title:"Lecture de l'audit";renderFn=(p,i)=>_populateAuditSlideOver(p,i)}
 else if(state.sessionTarget){const sd=state.sessionDetail,rec=(sd&&sd.record)||(met.records||[]).find((r)=>_recKey(r)===state.sessionTarget)||{};title=String((sd&&sd.label)||rec.label||"Détail session");renderFn=(p,i)=>_populateSessionSlideOver(p,met,i)}
 if(renderFn){
 if(hasHost){state.slideOver={title,render:(p)=>renderFn(p,false)};renderSlideOver()}
@@ -407,6 +422,7 @@ else if(typeof renderActiveView==="function")renderActiveView();
 else if(typeof renderMetricsBodyOrFull==="function")renderMetricsBodyOrFull();
 });
 ctrls.appendChild(rstBtn);
+const prgBtn=_actBtn("Vider les données","open-metrics-purge",{id:"g-metrics-purge"},"btn-danger");if(state.metricsActionInFlight)prgBtn.disabled=true;ctrls.appendChild(prgBtn);
 hd.appendChild(ctrls);bar.appendChild(hd);container.appendChild(bar);
 const body=el("div",null,null,{id:"g-metrics-content"});Object.assign(body.style,{display:"flex",flexDirection:"column",gap:"10px"});
 renderMetricsContent(body);container.appendChild(body);
@@ -416,8 +432,8 @@ const _deferRefMet=()=>setTimeout(()=>{if(!state.slideOver&&typeof renderMetrics
 document.addEventListener("click",(ev)=>{
 const t=ev.target&&ev.target.closest?ev.target.closest("[data-action]"):null,act=t&&t.getAttribute("data-action");
 if(act==="close-slideover"){if(!(String(t.className||"").includes("slide-over-backdrop")&&ev.target!==t)){_clearMetricsSlideState();_deferRefMet()}}
-else if(act==="select-tab"&&t.getAttribute("data-tab")!=="metrics"&&(state.slideOver||state.sessionTarget||state.auditTarget)){_clearMetricsSlideState();state.slideOver=null}
+else if(act==="select-tab"&&t.getAttribute("data-tab")!=="metrics"&&(state.slideOver||state.sessionTarget||state.auditTarget||state.metricsPurgeOpen)){_clearMetricsSlideState();state.slideOver=null}
 });
-document.addEventListener("keydown",(ev)=>{if(ev.key==="Escape"&&state.slideOver&&(state.sessionTarget||state.auditTarget)){_clearMetricsSlideState();_deferRefMet()}});
+document.addEventListener("keydown",(ev)=>{if(ev.key==="Escape"&&state.slideOver&&(state.sessionTarget||state.auditTarget||state.metricsPurgeOpen)){_clearMetricsSlideState();_deferRefMet()}});
 }
 """

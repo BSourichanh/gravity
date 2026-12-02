@@ -36,7 +36,7 @@ _JS_GLOBALS = frozenset({
     "setInterval", "clearInterval", "requestAnimationFrame", "cancelAnimationFrame",
     "isFinite", "isNaN", "parseInt", "parseFloat", "Infinity", "NaN", "undefined", "arguments",
     "globalThis", "navigator", "location", "history", "localStorage", "sessionStorage",
-    "APP_VERSION", "_a", "_S", "_N", "_I", "_B", "_M", "_ed", "_es", "_eb",
+    "APP_VERSION", "_a",
 })
 
 _JS_TESTED_SYMBOLS = frozenset({
@@ -299,18 +299,53 @@ def _rewrite_dom_calls(tokens: list[tuple[str, str]]) -> list[tuple[str, str]]:
     m = len(tokens)
     i = 0
     _el_tag_alias = {'"div"': "_ed", "'div'": "_ed", '"span"': "_es", "'span'": "_es", '"button"': "_eb", "'button'": "_eb"}
+    _m_helper = {"appendChild": "_a", "addEventListener": "_on", "setAttribute": "_sa", "forEach": "_fe"}
+    _obj_alias = {"assign": "_Oa", "entries": "_Oe"}
+    _math_alias = {"round": "_R", "max": "_X"}
     while i < m:
         prev = tokens[i - 1] if i > 0 else None
         is_prop = bool(prev and prev[0] == "PUNC" and prev[1] in (".", "?."))
         if (
             not is_prop
             and i + 3 < m
-            and tokens[i][0] == "ID"
+            and tokens[i] == ("ID", "Object")
             and tokens[i + 1] == ("PUNC", ".")
-            and tokens[i + 2] == ("ID", "appendChild")
+            and tokens[i + 2][0] == "ID"
+            and tokens[i + 2][1] in _obj_alias
             and tokens[i + 3] == ("PUNC", "(")
         ):
-            out.extend([("ID", "_a"), ("PUNC", "("), tokens[i], ("PUNC", ",")])
+            out.extend([("ID", _obj_alias[tokens[i + 2][1]]), ("PUNC", "(")])
+            i += 4
+            continue
+        if (
+            not is_prop
+            and i + 3 < m
+            and tokens[i] == ("ID", "Math")
+            and tokens[i + 1] == ("PUNC", ".")
+            and tokens[i + 2][0] == "ID"
+            and tokens[i + 2][1] in _math_alias
+            and tokens[i + 3] == ("PUNC", "(")
+        ):
+            out.extend([("ID", _math_alias[tokens[i + 2][1]]), ("PUNC", "(")])
+            i += 4
+            continue
+        if (
+            not is_prop
+            and i + 3 < m
+            and tokens[i][0] == "ID"
+            and tokens[i + 1] == ("PUNC", ".")
+            and tokens[i + 2][0] == "ID"
+            and tokens[i + 2][1] in _m_helper
+            and tokens[i + 3] == ("PUNC", "(")
+            and not (
+                tokens[i + 2][1] == "addEventListener"
+                and tokens[i] == ("ID", "window")
+                and i + 4 < m
+                and tokens[i + 4] == ("STR", '"message"')
+            )
+        ):
+            recv = ("ID", "_D") if tokens[i] == ("ID", "document") else tokens[i]
+            out.extend([("ID", _m_helper[tokens[i + 2][1]]), ("PUNC", "("), recv, ("PUNC", ",")])
             i += 4
             continue
         if (
@@ -353,6 +388,14 @@ def _rewrite_dom_calls(tokens: list[tuple[str, str]]) -> list[tuple[str, str]]:
             continue
         if not is_prop and tokens[i] == ("ID", "Math") and i + 1 < m and tokens[i + 1] == ("PUNC", "."):
             out.append(("ID", "_M"))
+            i += 1
+            continue
+        if not is_prop and tokens[i] == ("ID", "document") and i + 1 < m and tokens[i + 1] == ("PUNC", "."):
+            out.append(("ID", "_D"))
+            i += 1
+            continue
+        if not is_prop and (not prev or prev != ("ID", "new")) and tokens[i] == ("ID", "Object") and i + 1 < m and tokens[i + 1] == ("PUNC", "."):
+            out.append(("ID", "_O"))
             i += 1
             continue
         out.append(tokens[i])
@@ -551,7 +594,7 @@ def render_dashboard_html() -> str:
             "(function () {",
             '  "use strict";',
             f"  const APP_VERSION = {json.dumps(_read_plugin_version())};",
-            '  const _a = (p, c) => p.appendChild(c), _S = String, _N = Number, _B = Boolean, _I = Array.isArray, _M = Math, _ed = (c, t, a) => el("div", c, t, a), _es = (c, t, a) => el("span", c, t, a), _eb = (c, t, a) => el("button", c, t, a);',
+            '  const _D = document, _O = Object, _Oa = _O.assign, _Oe = _O.entries, _a = (p, c) => p.appendChild(c), _on = (n, e, f, o) => n.addEventListener(e, f, o), _sa = (n, k, v) => n.setAttribute(k, v), _fe = (a, f) => a.forEach(f), _S = String, _N = Number, _B = Boolean, _I = Array.isArray, _M = Math, _R = _M.round, _X = _M.max, _ed = (c, t, a) => el("div", c, t, a), _es = (c, t, a) => el("span", c, t, a), _eb = (c, t, a) => el("button", c, t, a);',
         ]
     )
     body = "\n".join([*[frag for frag in js_fragments if frag], "})();"])
