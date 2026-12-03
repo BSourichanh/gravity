@@ -202,6 +202,20 @@ class TestLiveDiaulosMerge(unittest.TestCase):
             self.assertTrue(ao["diaulos"]["pending_reply"])
             self.assertEqual(ao["diaulos"]["pending_peers"], ["vibe:1"])
 
+    def test_build_live_diaulos_filters_stale_offline_and_caps_idle_live(self) -> None:
+        fs_peers = [{"address": f"agy:dead-{i}", "kind": "agy", "live": False, "pending_count": 0} for i in range(25)]
+        fs_peers += [{"address": f"agy:idle-{i:02d}", "kind": "agy", "live": True, "pending_count": 0} for i in range(15)]
+        fs_peers.append({"address": "claude:live-helper", "kind": "claude", "live": True, "pending_count": 0})
+        fs_peers.append({"address": "remote:pc/claude:main", "kind": "remote", "live": False, "pending_count": 0})
+        acc: dict[str, object] = {}
+        live_phases.update_diaulos_acc(acc, {"type": "USER_INPUT", "created_at": "2026-12-02T10:00:00Z", "content": '<bridge-message from="remote:pc/claude:main">X</bridge-message>'})
+        res = live_phases.build_live_diaulos([acc], {"available": True, "peers": fs_peers, "inbox_pending": {}})
+        addrs = [p["address"] for p in res["peers"]]
+        self.assertNotIn("agy:dead-0", addrs)
+        self.assertIn("remote:pc/claude:main", addrs)
+        self.assertIn("claude:live-helper", addrs)
+        self.assertEqual(len(addrs), 9)  # 1 transcript peer + 8 idle live peers max
+
 
 if __name__ == "__main__":
     unittest.main()

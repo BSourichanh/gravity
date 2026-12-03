@@ -574,10 +574,13 @@ def build_live_diaulos(
         if addr == self_addr and addr not in peers_map:
             continue
         p_cnt = max(0, int(fp.get("pending_count") or inbox_pending.get(addr, 0) or 0))
+        is_live = bool(fp.get("live"))
+        if addr not in peers_map and not is_live and p_cnt <= 0:
+            continue
         cur = peers_map.setdefault(addr, {"address": addr, "kind": str(fp.get("kind") or classify_peer_kind(addr)), "in_count": 0, "out_count": 0, "last_in_ts": None, "last_out_ts": None, "workspace": "", "live": False, "pending_count": 0, "pending_reply": False})
         if fp.get("workspace"):
             cur["workspace"] = str(fp["workspace"])
-        cur["live"] = bool(fp.get("live"))
+        cur["live"] = is_live
         cur["pending_count"] = max(cur["pending_count"], p_cnt)
     for raw_addr, raw_cnt in inbox_pending.items():
         if not (addr := _sanitize_peer_addr(raw_addr)) or (cnt := max(0, int(raw_cnt or 0))) <= 0:
@@ -596,7 +599,16 @@ def build_live_diaulos(
         p["pending_reply"] = bool(tr_pend or p["pending_count"] > 0)
         if p["pending_reply"]:
             pending_peers.append(addr)
-    peers_out = sorted(peers_map.values(), key=lambda x: (-(x["in_count"] + x["out_count"]), 0 if x["live"] else 1, x["address"]))
+    active_or_tr = sorted(
+        (p for p in peers_map.values() if (p["in_count"] + p["out_count"]) > 0 or p["pending_reply"]),
+        key=lambda x: (-(x["in_count"] + x["out_count"]), 0 if x["live"] else 1, x["address"]),
+    )
+    idle_live = sorted(
+        (p for p in peers_map.values() if (p["in_count"] + p["out_count"]) <= 0 and not p["pending_reply"] and p["live"]),
+        key=lambda x: (1 if x["kind"] == "agy" else 0, x["address"]),
+    )
+    idle_cap = max(0, min(8, 16 - len(active_or_tr)))
+    peers_out = active_or_tr + idle_live[:idle_cap]
     return {
         "available": bool(fs.get("available")),
         "user_turns": user_turns,

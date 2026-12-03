@@ -5,6 +5,9 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 
 ## [Unreleased]
 
+### Fixed
+- **Live Diaulos (`plugin/dashboard/providers/live_phases.py`) :** exclusion des anciens fichiers `peers/*.json` hors ligne sans échange ni message en attente (`live=False`, `in+out=0`, `pending=0`), tri priorisant les pairs non-`agy` et plafonnement des pairs `live` inactifs (`<= 8` / `<= 16` total) ; test ajouté dans `tests/test_live_diaulos_merge.py`.
+
 ### Added
 - **[TASK-DIA-03] Observabilité Diaulos dans le Dashboard `Session` Live & `Historique` (`SPEC-DIA-01`) :**
   - `plugin/dashboard/providers/live_phases.py` & `plugin/dashboard/providers/live_provider.py` *(759 L `< 800`)* : fusion incrémentale des échanges Diaulos du transcript live (`<bridge-message from="...">`, `bridge.py send`) avec l'état RO optionnel `_shared/diaulos_reader.py` (`peers/`, `inbox/`, silencieux si absent, 0 corps de message), exposant `diaulos` (`available`, `user_turns`, `peer_turns_in`, `peer_turns_out`, `peer_turns_total`, `pending_reply`, `pending_peers`, `peers`).
