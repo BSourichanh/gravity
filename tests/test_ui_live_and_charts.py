@@ -240,7 +240,7 @@ assert(findAll(fullBox, (n) => n.attrs && n.attrs["data-action"] === "nav-projec
 assert(!fullTxt.includes("[object Object]"), "no [object Object] in Session DOM");
 assert(findAll(fullBox, (n) => n.attrs && n.attrs["data-freshness"] === "1").length === 1, "freshness badge attr");
 assert(findAll(fullBox, (n) => n.className.includes("kpi-strip")).length === 1, "kpi-strip rendered");
-assert(findAll(fullBox, (n) => n.className && n.className.includes("kpi-card")).length === 4 && fullTxt.includes("Tokens") && fullTxt.includes("Cache & Contexte") && fullTxt.includes("Agents") && fullTxt.includes("Durée"), "Session renders 4 synthetic KPIs");
+assert(findAll(fullBox, (n) => n.className && n.className.includes("kpi-card")).length === 4 && fullTxt.includes("Efficacité Token") && fullTxt.includes("Cache & Contexte") && fullTxt.includes("Agents") && fullTxt.includes("Durée") && !fullTxt.includes("$"), "Session renders 4 synthetic Token Efficiency KPIs with 0 USD");
 assert(findAll(fullBox, (n) => n.className.includes("tree-row")).length === 4, "4 hierarchical tree rows");
 assert(findAll(fullBox, (n) => n.className.includes("tree-children")).length >= 2, "nested recursive .tree-children containers");
 assert(findAll(fullBox, (n) => n.className.includes("tree-branch")).length === 3, "3 child .tree-branch containers");
@@ -551,9 +551,11 @@ renderMetricsUnifiedView(ovMetBox);
 const ovSubBar = findAll(ovMetBox, (n) => n.className === "subtabs")[0];
 const ovSubBtns = findAll(ovSubBar, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "metrics-sub");
 assert(ovSubBtns.map((b) => b.attrs["data-sub"]).join(",") === "sessions,overview,audits", "Historique renders 3 segmented subtabs Sessions, Synthèse, Audits");
-assert(!collectText(ovMetBox).includes("Moy. utiles / session"), "Synthèse drops duplicate Moy. utiles / session KPI");
+const ovMetTxt = collectText(ovMetBox);
+assert(!ovMetTxt.includes("Moy. utiles / session"), "Synthèse drops duplicate Moy. utiles / session KPI");
+assert(ovMetTxt.includes("Efficacité Token") && ovMetTxt.includes("Tok/mut.") && ovMetTxt.includes("Cache Hit moyen") && ovMetTxt.includes("Autocompacts") && !ovMetTxt.includes("$"), "Synthèse renders 100% Token Efficiency KPIs with 0 USD");
 const ovSparks = findAll(ovMetBox, (n) => n.tagName === "POLYLINE");
-assert(ovSparks.length >= 2 && ovSparks[0].attrs.points === ovSparks[1].attrs.points, "Moy. tokens / session sparkline uses _recTot (same points as Tokens totaux)");
+assert(ovSparks.length >= 2, "Synthèse renders sparklines");
 
 state.metricsSub = "audits";
 state.auditCompareOpen = false;
@@ -989,6 +991,126 @@ const diaSlideTxt = collectText(findAll(diaMetBox, (n) => n.className === "slide
 assert(diaSlideTxt.includes("Tours humain") && diaSlideTxt.includes("Échanges pairs") && diaSlideTxt.includes("Pairs Diaulos") && diaSlideTxt.includes("remote:pc/claude:1 [distant]") && diaSlideTxt.includes("3 in / 2 out"), "Diaulos slide-over summary displays human vs peer turns and peer breakdown");
 state.sessionTarget = ""; state.sessionDetail = null;
 
+// TASK-UX-11-W3B: Live _fillLiveSelect deduplication (no archived duplicate for active cid), Token Efficiency & Autocompacts warn/error
+const dedupLiveBox = makeNode("div");
+renderLiveView(dedupLiveBox, {
+  available: true,
+  sessions: [
+    { conversation_id: "cid-dup", session_key: "cid-dup", label: "Active Dup", project: "gravity", category: "active", captured: true, archived: false },
+    { conversation_id: "cid-dup", session_key: "2026-12-03_dup-arch", label: "Archived Dup", project: "gravity", category: "archived", archived: true, archive_only: true },
+    { conversation_id: "cid-other-arch", session_key: "cid-other-arch", label: "Other Arch", project: "gravity", category: "archived", archived: true }
+  ],
+  selected_session: { conversation_id: "cid-dup", session_key: "cid-dup", label: "Active Dup", project: "gravity", captured: true, archived: false },
+  last_context_tokens: 67000,
+  auto_compact_count: 1,
+  manual_compact_count: 2,
+  efficiency: {
+    auto_compact_count: 1, manual_compact_count: 2, compaction_count: 3,
+    efficiency_pct: 70.8, new_tokens_per_mutation: 1450,
+    model_switch_count: 3, cache_spike_count: 4,
+    turns_over_250k_pct: 51.4, root_token_share_pct: 97.0,
+    context_series: [40000, 180000, 260000, 67000],
+    error_breakdown: { api_503: 2, hook_denial: 1, tool_error: 3 }
+  },
+  summary: { total_agents: 2, active_agents: 1, done_agents: 1, useful_tokens: 90000, cache_read_tokens: 300000, cache_hit_pct: 76.9, max_context_tokens: 260000, llm_calls: 20, tool_calls: 45, duration_s: 120 },
+  agents: [], recent_events: []
+}, {});
+const dedupOpts = findAll(dedupLiveBox, (n) => n.tagName === "OPTION");
+assert(dedupOpts.length === 2 && !dedupOpts.some((o) => collectText(o).includes("Archived Dup")), "_fillLiveSelect removes archived duplicate for active conversation_id");
+const dedupTxt = collectText(dedupLiveBox);
+assert(!dedupTxt.includes("$"), "Live view contains 0 USD");
+assert(dedupTxt.includes("Efficacité Token") && dedupTxt.includes("70,8 %") && dedupTxt.includes("Rendement productif") && dedupTxt.includes("1 k Tok/mut.") && dedupTxt.includes("3 basc.") && dedupTxt.includes("4 spikes > 30k") && dedupTxt.includes("Racine 97,0 %") && dedupTxt.includes("API 503 : 2") && dedupTxt.includes("Hooks : 1") && dedupTxt.includes("Outils : 3"), "Live Efficacité Token tile renders all efficiency & error fields");
+assert(dedupTxt.includes("Autocompacts : 1") && dedupTxt.includes("/compact : 2") && dedupTxt.includes("51,4 % >= 250k"), "Live Cache & Contexte renders Autocompacts, /compact and >=250k pct");
+assert(findAll(dedupLiveBox, (n) => n.className === "badge warn" && collectText(n).includes("Autocompacts : 1")).length === 1, "Autocompacts = 1 renders warn badge");
+assert(findAll(dedupLiveBox, (n) => n.className === "badge info" && collectText(n).includes("/compact : 2")).length === 1, "/compact > 0 renders info badge");
+assert(findAll(dedupLiveBox, (n) => n.tagName === "POLYLINE").length === 1, "Live Cache & Contexte renders context_series sparkline");
+assert(dedupTxt.includes("Compaction recommandée (> 250k)") && dedupTxt.includes("1 autocompact(s)"), "Compaction banner triggers when auto_compact_count >= 1 even if last_context_tokens < 250k");
+
+const errAutoLiveBox = makeNode("div");
+renderLiveView(errAutoLiveBox, {
+  available: true,
+  sessions: [{ conversation_id: "cid-err3", label: "Err3", project: "gravity", category: "active" }],
+  selected_session: { conversation_id: "cid-err3", label: "Err3", project: "gravity" },
+  auto_compact_count: 3,
+  efficiency: { auto_compact_count: 3, manual_compact_count: 0, efficiency_pct: 55.0 },
+  summary: { total_agents: 1 }, agents: [], recent_events: []
+}, {});
+assert(findAll(errAutoLiveBox, (n) => n.className === "badge error" && collectText(n).includes("Autocompacts : 3")).length === 1, "Autocompacts >= 3 renders error badge in Live");
+
+// Metrics Overview, Active Sessions banner, Session Cards, Comparator & Slide-Over (0 USD outside <details>)
+function collectTextExcludingDetails(node) {
+  if (!node || node.tagName === "DETAILS") return "";
+  const out = node.textContent ? [node.textContent] : [];
+  for (const ch of (node.children || [])) out.push(collectTextExcludingDetails(ch));
+  return out.join(" ");
+}
+state.metricsSub = "overview";
+state.metricsFilter = "recorded";
+state.compareOpen = false;
+state.sessionTarget = "";
+state.sessionDetail = null;
+state.metrics = {
+  projects: ["gravity"],
+  active_sessions: [{ conversation_id: "cid-act-banner", label: "Live Moon", project: "gravity-workshop", auto_compact_count: 2 }],
+  kpis: {
+    sessions_count: 2, archived_count: 2, active_count: 0, total_tokens: 200000, useful_tokens: 50000,
+    avg_cache_hit_rate_pct: 75.0, total_llm_calls: 30, cost_usd: 12.34, cache_savings_usd: 4.56,
+    auto_compact_count: 3, manual_compact_count: 1, efficiency_pct: 72.5, new_tokens_per_mutation: 1600,
+    model_switch_count: 5, cache_spike_count: 6, max_context_tokens: 280000, context_alerts_count: 2, context_critical_count: 1
+  },
+  by_workspace: [],
+  records: [
+    { conversation_id: "cid-e1", detail_slug: "e1", label: "Run E1", project: "gravity", status: "archived", total_tokens: 120000, input_tokens: 25000, output_tokens: 5000, cache_hit_rate_pct: 80, max_context_tokens: 280000, cost_usd: 8.5, cache_savings_usd: 3.1, auto_compact_count: 3, manual_compact_count: 1, efficiency: { auto_compact_count: 3, manual_compact_count: 1, efficiency_pct: 78.0, new_tokens_per_mutation: 1200, model_switch_count: 2, cache_spike_count: 1 } },
+    { conversation_id: "cid-e2", detail_slug: "e2", label: "Run E2", project: "gravity", status: "archived", total_tokens: 80000, input_tokens: 15000, output_tokens: 5000, cache_hit_rate_pct: 70, max_context_tokens: 140000, cost_usd: 3.84, cache_savings_usd: 1.46, auto_compact_count: 1, manual_compact_count: 0, efficiency: { auto_compact_count: 1, manual_compact_count: 0, efficiency_pct: 64.0, new_tokens_per_mutation: 2000, model_switch_count: 3, cache_spike_count: 5 } }
+  ],
+  pending_sessions: [], ignored_sessions: [], audits: []
+};
+const effOvBox = makeNode("div");
+renderMetricsUnifiedView(effOvBox);
+const effOvTxt = collectText(effOvBox);
+assert(!effOvTxt.includes("$"), "Metrics overview contains 0 USD");
+assert(effOvTxt.includes("Efficacité Token") && effOvTxt.includes("72,5 %") && effOvTxt.includes("Rendement productif") && effOvTxt.includes("2 k") && effOvTxt.includes("5 bascules") && effOvTxt.includes("6 spikes > 30k"), "Metrics overview shows Token Efficiency KPIs");
+assert(findAll(effOvBox, (n) => n.className === "badge error" && collectText(n).includes("Autocompacts : 3")).length === 1, "Metrics overview Autocompacts >= 3 renders error badge");
+assert(findAll(effOvBox, (n) => n.className === "badge info" && collectText(n).includes("/compact : 1")).length === 1, "Metrics overview /compact renders info badge");
+const actBan = findAll(effOvBox, (n) => n.id === "g-metrics-active-banner")[0];
+assert(actBan && collectText(actBan).includes("Sessions actives (1)") && collectText(actBan).includes("Hors KPIs archivés") && collectText(actBan).includes("Live Moon") && collectText(actBan).includes("Autocompacts : 2"), "Separate Sessions actives banner rendered at top of Metrics tab");
+assert(findAll(actBan, (n) => n.className === "badge warn" && collectText(n).includes("Autocompacts : 2")).length === 1, "Active sessions banner shows warn badge for Autocompacts = 2");
+
+state.metricsSub = "sessions";
+state.compareOpen = true;
+state.sessionTarget = "e1";
+state.sessionDetailSub = "summary";
+state.sessionDetail = {
+  found: true, slug: "e1", conversation_id: "cid-e1", label: "Run E1", status: "archived",
+  record: state.metrics.records[0],
+  detail: {
+    summary: { input_tokens: 25000, output_tokens: 5000, cache_read_tokens: 90000, cost_usd: { total_usd: 8.5, cache_savings_usd: 3.1 } },
+    efficiency: state.metrics.records[0].efficiency,
+    agents: [{ id: "ag-e1", role: "Root", depth: 0, llm_calls: 10, tool_calls: 20, cost_usd: { total_usd: 8.5 } }]
+  }
+};
+const effSessBox = makeNode("div");
+renderMetricsUnifiedView(effSessBox);
+const effCards = findAll(effSessBox, (n) => n.className && n.className.includes("agent-card"));
+assert(effCards.length === 2 && effCards.every((c) => !collectText(c).includes("$")), "Session cards contain 0 USD");
+assert(collectText(effCards[0]).includes("Rendement : 78,0 %") && collectText(effCards[0]).includes("Tok/mut. : 1 k") && collectText(effCards[0]).includes("Autocompacts : 3") && collectText(effCards[0]).includes("/compact : 1"), "Session card shows Token Efficiency & Autocompacts");
+const effCmp = findAll(effSessBox, (n) => n.id === "g-metrics-comparator")[0];
+const effCmpTxt = collectText(effCmp);
+assert(!effCmpTxt.includes("$") && effCmpTxt.includes("Efficacité %") && effCmpTxt.includes("Tok/mut.") && effCmpTxt.includes("Autocompacts"), "Comparator compares Efficacité %, Tok/mut., Autocompacts with 0 USD");
+const effSlide = findAll(effSessBox, (n) => n.className === "slide-over")[0];
+const effSlideOutsideDetails = collectTextExcludingDetails(effSlide);
+assert(!effSlideOutsideDetails.includes("$") && !effSlideOutsideDetails.includes("Coût"), "Slide-Over summary renders 0 USD outside <details>");
+assert(effSlideOutsideDetails.includes("Autocompacts : 3") && effSlideOutsideDetails.includes("/compact : 1") && effSlideOutsideDetails.includes("Efficacité Token"), "Slide-Over displays Autocompacts, /compact and Efficacité Token prominently");
+const costFold = findAll(effSlide, (n) => n.id === "g-slideover-cost-fold")[0];
+assert(costFold && costFold.tagName === "DETAILS" && !costFold.open && collectText(costFold).includes("$8.5000") && collectText(costFold).includes("$3.1000"), "Slide-Over relegates USD cost details into collapsed <details>");
+
+state.sessionDetailSub = "agents";
+const effAgBox = makeNode("div");
+renderMetricsUnifiedView(effAgBox);
+const effAgSlide = findAll(effAgBox, (n) => n.className === "slide-over")[0];
+assert(!collectTextExcludingDetails(effAgSlide).includes("$"), "Slide-Over agents inspector renders 0 USD outside <details>");
+state.sessionTarget = ""; state.sessionDetail = null; state.compareOpen = false; state.metrics.active_sessions = [];
+
 console.log(JSON.stringify({ ok: true }));
 """
 
@@ -1073,6 +1195,12 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertIn("_renderDiaulosPanel", LIVE_VIEWS_JS)
         self.assertIn("Pairs Diaulos", LIVE_VIEWS_JS)
         self.assertIn("Réponse attendue", LIVE_VIEWS_JS)
+        self.assertIn("Efficacité Token", LIVE_VIEWS_JS)
+        self.assertIn("Rendement productif", LIVE_VIEWS_JS)
+        self.assertNotIn("fmtUsd", LIVE_VIEWS_JS)
+        self.assertIn("_compBadges", CHARTS_JS)
+        self.assertIn("_eff", CHARTS_JS)
+        self.assertNotIn("fmtUsd", CHARTS_JS)
         self.assertIn("buildAgentHierarchy", CHARTS_JS)
         self.assertIn("renderAgentTree", CHARTS_JS)
         self.assertIn("renderTimelineBar", CHARTS_JS)
@@ -1096,6 +1224,9 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertIn("Tours humain", METRICS_VIEWS_JS)
         self.assertIn("Échanges pairs", METRICS_VIEWS_JS)
         self.assertIn("Pairs Diaulos", METRICS_VIEWS_JS)
+        self.assertIn("g-metrics-active-banner", METRICS_VIEWS_JS)
+        self.assertIn("g-slideover-cost-fold", METRICS_VIEWS_JS)
+        self.assertIn("Efficacité Token", METRICS_VIEWS_JS)
         self.assertIn("tbl-responsive", VIEWS_JS)
         self.assertIn("data-label", VIEWS_JS)
         self.assertIn("data-global-search", VIEWS_JS)

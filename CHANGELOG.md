@@ -5,6 +5,13 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 
 ## [Unreleased]
 
+### Changed
+- **[TASK-UX-11-W3B] UI Dashboard 100 % Efficacité Token & `Autocompacts` (`SPEC-UX-11`, `AC-1`, `AC-2`, `AC-5`) :**
+  - `plugin/mcp/ui/charts_js.py` *(`< 600` L)* : support multi-badges (`badges` / `sub2`) dans `renderMetricKpiCard` et helpers partagés `_eff`, `_autoTone`, `_compBadges`, `_errLine`, `_ap`, `_lc`, `_cid` (`0` `innerHTML`, `0` `fmtUsd`).
+  - `plugin/mcp/ui/live_views_js.py` *(`< 600` L)* : déduplication stricte des doublons archivés dans `_fillLiveSelect` ; tuile **`Efficacité Token`** (`Rendement productif %`, `Tok/mut.`, `Bascules & Spikes > 30k`, `Racine %`, erreurs `API 503 · Hooks · Outils`, `0` USD) ; tuile **`Cache & Contexte`** (`Autocompacts : N` badge `warn >= 1` / `error >= 3`, `/compact : M`, `% >= 250k`, sparkline `context_series`) et alerte compaction étendue à `auto_compact_count >= 1`.
+  - `plugin/mcp/ui/metrics_views_js.py` *(`< 800` L)* : bascule 100 % Efficacité Token sur les KPIs globaux (`Efficacité Token`, `Tok/mut.`, `Cache Hit moyen`, `Autocompacts`), cartes session et comparateur A/B (`0` USD en surface) ; bandeau séparé **`Sessions actives`** (`#g-metrics-active-banner`, hors KPIs archivés) en tête d'onglet ; mise en avant `Autocompacts` / `/compact` / `Efficacité Token` en haut du Slide-Over avec relégation stricte des coûts USD dans `<details id="g-slideover-cost-fold">` replié par défaut (`render_dashboard_html() <= 145 000 B`).
+  - `tests/test_ui_live_and_charts.py` : mise à jour des assertions KPIs Synthèse et ajout de tests Node/DOM (`_fillLiveSelect` sans doublon archivé, `Autocompacts` `warn`/`error`, `/compact`, `Efficacité Token`, `0` USD hors `<details>` dans Slide-Over, bandeau `Sessions actives` et budget HTML `<= 145 000 B`).
+
 ### Fixed
 - **[TASK-UX-11-W2A] Backend Live Efficacité Token, Autocompact & Fixes P0 (`SPEC-UX-11`, `AC-1`..`AC-3`) :**
   - `plugin/dashboard/providers/live_provider.py` *(`< 800` L)* : branchement de `_shared.token_efficiency` (`new_efficiency_acc`, `update_efficiency_acc`, `finalize_efficiency`) exposant `auto_compact_count`, `manual_compact_count`, `compaction_count`, `efficiency` et `compact_recommended` (`last_context_tokens >= 250_000` ou `auto_compact_count >= 1`) sur `summary`, `selected_session` et le payload racine ; distinction `selected_session.workspace_kind` (`atelier` pour `*-workshop` ou `projects.json`/`specs/`) vs `ag.workspace_kind` par agent ; déduplication stricte de `sessions_list` par `conversation_id` en priorité à la session active/capturée.
