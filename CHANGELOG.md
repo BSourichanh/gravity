@@ -6,6 +6,10 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 ## [Unreleased]
 
 ### Fixed
+- **[TASK-UX-11-W2A] Backend Live Efficacité Token, Autocompact & Fixes P0 (`SPEC-UX-11`, `AC-1`..`AC-3`) :**
+  - `plugin/dashboard/providers/live_provider.py` *(`< 800` L)* : branchement de `_shared.token_efficiency` (`new_efficiency_acc`, `update_efficiency_acc`, `finalize_efficiency`) exposant `auto_compact_count`, `manual_compact_count`, `compaction_count`, `efficiency` et `compact_recommended` (`last_context_tokens >= 250_000` ou `auto_compact_count >= 1`) sur `summary`, `selected_session` et le payload racine ; distinction `selected_session.workspace_kind` (`atelier` pour `*-workshop` ou `projects.json`/`specs/`) vs `ag.workspace_kind` par agent ; déduplication stricte de `sessions_list` par `conversation_id` en priorité à la session active/capturée.
+  - `plugin/dashboard/providers/live_phases.py` *(`< 800` L)* : dé-enveloppement JSON (`"^\"...\"$"`) + repli regex ciblé dans `_extract_bridge_send_targets` pour les heredocs `MSG=$(cat <<'EOF'...)` / sous-shells `bridge.py send` ; statuts neutres `"active"` / `"idle"` dans `build_continuous_phases` en `session_mode == "continuous"` (zéro `"done"` / `"pending"` séquentiel).
+  - `tests/test_live_phases.py`, `tests/test_live_diaulos_merge.py`, `tests/test_mcp_md_reader_and_live_continuous.py` & `tests/test_live_and_metrics_actions.py` : couverture non-régression `bridge.py send` quoté JSON / heredoc, `workspace_kind == "atelier"`, déduplication `sessions_list`, `auto_compact_count`/`manual_compact_count`/`efficiency`/`compact_recommended` et statuts neutres en mode continu.
 - **Live Diaulos (`plugin/dashboard/providers/live_phases.py`) :** exclusion des anciens fichiers `peers/*.json` hors ligne sans échange ni message en attente (`live=False`, `in+out=0`, `pending=0`), tri priorisant les pairs non-`agy` et plafonnement des pairs `live` inactifs (`<= 8` / `<= 16` total) ; test ajouté dans `tests/test_live_diaulos_merge.py`.
 
 ### Added

@@ -216,6 +216,147 @@ class TestLiveDiaulosMerge(unittest.TestCase):
         self.assertIn("claude:live-helper", addrs)
         self.assertEqual(len(addrs), 9)  # 1 transcript peer + 8 idle live peers max
 
+    def test_efficiency_compactions_atelier_workspace_dedupe_and_heredoc_bridge(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home_dir = root / "home"
+            home_dir.mkdir()
+            g_home = root / "gravity"
+            m_home, wf_home, brain = g_home / "metrics", g_home / "workflow", root / "brain"
+            m_home.mkdir(parents=True)
+            wf_home.mkdir(parents=True)
+
+            workshop_dir = root / "repos" / "Moonscape-workshop"
+            code_dir = root / "repos" / "moonscape-api"
+            (workshop_dir / "specs").mkdir(parents=True)
+            (code_dir / "src").mkdir(parents=True)
+
+            cid_active = "dddddddd-1111-2222-3333-444444444444"
+            cid_manual = "eeeeeeee-1111-2222-3333-444444444444"
+            sub_cid = "ffffffff-1111-2222-3333-444444444444"
+
+            heredoc_cmd = (
+                "MSG=$(cat <<'EOF'\n"
+                "It's ready\n"
+                "EOF\n"
+                ') && python3 ~/.agent-bridge/bridge.py send claude:main "$MSG"'
+            )
+            json_quoted_cmd = json.dumps('python3 ~/.agent-bridge/bridge.py send remote:pc/claude:main "done"')
+
+            _write_jsonl(brain / cid_active / ".system_generated" / "logs" / "transcript.jsonl", [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": "2026-12-03T10:00:00Z", "content": '<bridge-message from="claude:main">Task A</bridge-message>'},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": "2026-12-03T10:00:05Z", "model": "gemini-4-neon", "input_tokens": 1000, "cache_read_tokens": 10000, "output_tokens": 200, "tool_calls": [
+                    {"name": "edit_file", "args": {"Path": str(code_dir / "src" / "app.py")}},
+                    {"name": "read_file", "args": {"Path": str(code_dir / "mock.png")}},
+                    {"name": "run_command", "args": {"CommandLine": heredoc_cmd}},
+                ]},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "created_at": "2026-12-03T10:00:10Z", "model": "gemini-4-hydrogen", "input_tokens": 500, "cache_read_tokens": 5000, "output_tokens": 100, "tool_calls": [
+                    {"name": "update_steps", "args": {}},
+                ]},
+                {"step_index": 3, "type": "USER_INPUT", "created_at": "2026-12-03T10:00:15Z", "content": "/compact"},
+                {"step_index": 4, "type": "CHECKPOINT", "created_at": "2026-12-03T10:00:16Z"},
+                {"step_index": 5, "type": "USER_INPUT", "created_at": "2026-12-03T10:01:00Z", "content": '<bridge-message from="remote:pc/claude:main">Task B</bridge-message>'},
+                {"step_index": 6, "type": "CHECKPOINT", "created_at": "2026-12-03T10:01:05Z"},
+                {"step_index": 7, "type": "PLANNER_RESPONSE", "created_at": "2026-12-03T10:01:10Z", "model": "gemini-4-hydrogen", "input_tokens": 7000, "cache_read_tokens": 60000, "output_tokens": 300, "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": json_quoted_cmd}},
+                ]},
+            ])
+            (brain / cid_active / ".system_generated" / "subagents").mkdir(parents=True)
+            (brain / cid_active / ".system_generated" / "subagents" / f"{sub_cid}.json").write_text(
+                json.dumps({"conversationId": sub_cid, "state": "SUBAGENT_STATE_COMPLETED"}), encoding="utf-8"
+            )
+            _write_jsonl(brain / sub_cid / ".system_generated" / "logs" / "transcript.jsonl", [
+                {"step_index": 0, "type": "PLANNER_RESPONSE", "created_at": "2026-12-03T10:00:08Z", "model": "gemini-4-flash", "input_tokens": 800, "output_tokens": 200, "tool_calls": []},
+            ])
+
+            # Manual compact only session with custom atelier marker (projects.json) & low context
+            custom_atelier = root / "repos" / "custom-hub"
+            custom_atelier.mkdir(parents=True)
+            (custom_atelier / "projects.json").write_text("{}", encoding="utf-8")
+            _write_jsonl(brain / cid_manual / ".system_generated" / "logs" / "transcript.jsonl", [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": "2026-12-03T09:00:00Z", "content": "/compact"},
+                {"step_index": 1, "type": "CHECKPOINT", "created_at": "2026-12-03T09:00:05Z"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "created_at": "2026-12-03T09:00:10Z", "model": "gemini-4-flash", "input_tokens": 500, "cache_read_tokens": 10000, "output_tokens": 50, "tool_calls": []},
+            ])
+
+            plugins_root = root / "plugins"
+            mod = plugins_root / "gravity-metrics"
+            (mod / "config").mkdir(parents=True)
+            (mod / "scripts").mkdir(parents=True)
+            (mod / "plugin.json").write_text(json.dumps({"name": "gravity-metrics", "displayName": "M", "version": "0.1.0", "description": "M", "logo": "a.svg", "suggestedPrompts": ["1", "2", "3"], "author": {"name": "G"}, "homepage": "https://x", "repository": "https://x.git"}), encoding="utf-8")
+            (mod / "config" / "module.json").write_text(json.dumps({"schema_version": 1, "id": "metrics", "plugin_name": "gravity-metrics", "role": "M", "storage": {"subdir": "metrics"}, "commands": ["/m"], "capabilities": ["spi-1"], "ui": {"mode": "none", "target": "gravity"}, "signals": {"produces": [], "consumes": []}, "dashboard": {"provider_script": "scripts/dashboard_provider.py", "views": ["metrics", "live-meta"], "actions": []}}), encoding="utf-8")
+            (mod / "scripts" / "dashboard_provider.py").write_text(
+                f"""import json, sys
+req = json.loads(sys.stdin.read() or "{{}}")
+print(json.dumps({{
+    "ok": True, "signature": "lm-dedupe",
+    "active_captures": {{"{cid_active}": {{"label": "Live Atelier", "project": "Moonscape-workshop"}}}},
+    "session_meta": {{
+        "{cid_active}": {{"cwd": {json.dumps(str(workshop_dir))}, "project": "Moonscape-workshop"}},
+        "{cid_manual}": {{"cwd": {json.dumps(str(custom_atelier))}, "project": "custom-hub"}}
+    }},
+    "recorded_by_cid": {{"{cid_active}": {{"conversation_id": "{cid_active}", "label": "Old Slice", "project": "Moonscape-workshop", "status": "archived", "detail_slug": "old-slice", "ended_at": "2026-12-03T09:30:00Z"}}}},
+    "recent_archived": [{{"conversation_id": "{cid_active}", "label": "Old Slice", "project": "Moonscape-workshop", "status": "archived", "detail_slug": "old-slice", "ended_at": "2026-12-03T09:30:00Z"}}]
+}}))
+""",
+                encoding="utf-8",
+            )
+
+            env_clean = {k: v for k, v in os.environ.items() if k != "AGENT_BRIDGE_HOME"}
+            with mock.patch.dict(os.environ, env_clean, clear=True):
+                st = live_provider.get_live_session_state(
+                    session_id=cid_active, gravity_home=g_home, brain_dir=brain, metrics_home=m_home,
+                    workflow_home=wf_home, home_dir=home_dir, plugin_roots=[plugins_root],
+                )
+                st_man = live_provider.get_live_session_state(
+                    session_id=cid_manual, gravity_home=g_home, brain_dir=brain, metrics_home=m_home,
+                    workflow_home=wf_home, home_dir=home_dir, plugin_roots=[plugins_root],
+                )
+
+            # Strict sessions_list deduplication by conversation_id keeping active capture
+            cids = [s["conversation_id"] for s in st["sessions"]]
+            self.assertEqual(len(cids), len(set(cids)))
+            self.assertEqual(cids.count(cid_active), 1)
+            active_item = next(s for s in st["sessions"] if s["conversation_id"] == cid_active)
+            self.assertTrue(active_item["captured"])
+            self.assertFalse(active_item["archived"])
+
+            # selected_session.workspace_kind reflects atelier while root agent reflects code repo
+            self.assertEqual(st["selected_session"]["workspace_kind"], "atelier")
+            self.assertEqual(st["agents"][0]["workspace"], "moonscape-api")
+            self.assertEqual(st["agents"][0]["workspace_kind"], "code")
+            self.assertEqual({p["id"]: p["status"] for p in st["phases"]}, {"conception": "idle", "planification": "active", "production": "active", "validation": "idle"})
+            self.assertTrue(all(p["status"] in ("active", "idle") for p in st["phases"]))
+
+            # 100% Diaulos outbound extraction (heredoc + JSON double-quoted)
+            self.assertEqual(st["diaulos"]["peer_turns_in"], 2)
+            self.assertEqual(st["diaulos"]["peer_turns_out"], 2)
+            self.assertFalse(st["diaulos"]["pending_reply"])
+
+            # auto_compact_count triggers compact_recommended even when last_context_tokens == 67_000 < 250_000
+            self.assertEqual(st["last_context_tokens"], 67_000)
+            self.assertTrue(st["compact_recommended"])
+            self.assertTrue(st["summary"]["compact_recommended"])
+            self.assertTrue(st["selected_session"]["compact_recommended"])
+            for container in (st, st["summary"], st["selected_session"]):
+                self.assertEqual(container["auto_compact_count"], 1)
+                self.assertEqual(container["manual_compact_count"], 1)
+                self.assertEqual(container["compaction_count"], 2)
+                eff = container["efficiency"]
+                self.assertEqual(eff["mutation_count"], 1)
+                self.assertEqual(eff["image_reads_root_count"], 1)
+                self.assertEqual(eff["model_switch_count"], 1)
+                self.assertEqual(eff["meta_new_tokens"], 600)
+                self.assertEqual(eff["productive_new_tokens"], 8500)
+                self.assertEqual(eff["root_token_share_pct"], 90.1)
+
+            # Custom atelier marker (projects.json) & manual compact only does NOT set compact_recommended
+            self.assertEqual(st_man["selected_session"]["workspace_kind"], "atelier")
+            self.assertEqual(st_man["summary"]["manual_compact_count"], 1)
+            self.assertEqual(st_man["summary"]["auto_compact_count"], 0)
+            self.assertFalse(st_man["compact_recommended"])
+            self.assertFalse(st_man["summary"]["compact_recommended"])
+
 
 if __name__ == "__main__":
     unittest.main()

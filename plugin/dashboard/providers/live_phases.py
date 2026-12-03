@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import re
 import shlex
@@ -202,7 +203,7 @@ def _detect_continuous_signals(acc: dict[str, Any], obj: dict[str, Any]) -> None
         for tc in (obj.get("tool_calls") if isinstance(obj.get("tool_calls"), list) else []):
             if isinstance(tc, dict) and str(tc.get("name") or "").strip().lower() in ("run_command", "execute_command") and isinstance(tc.get("args"), dict):
                 cmd = str(tc["args"].get("CommandLine") or tc["args"].get("command") or "")
-                if _BRIDGE_CMD_RE.search(cmd):
+                if _BRIDGE_CMD_RE.search(cmd) or _extract_bridge_send_targets(cmd):
                     acc["has_bridge_signal"] = True
 
 
@@ -354,7 +355,7 @@ def build_continuous_phases(
     if not is_archived and agents and isinstance(agents[0], dict) and (agents[0].get("depth") == 0 or agents[0].get("source") == "root"):
         agents[0]["phase"] = cur_act
     buckets: list[dict[str, Any]] = [
-        {"id": pid, "label": label, "status": "pending", "tokens": 0, "useful_tokens": 0, "agents": 0, "duration_s": 0.0}
+        {"id": pid, "label": label, "status": "idle", "tokens": 0, "useful_tokens": 0, "agents": 0, "duration_s": 0.0}
         for pid, label in CYCLE_PHASES
     ]
     apply_phase_buckets(
@@ -374,7 +375,7 @@ def build_continuous_phases(
         b["pct_duration"] = round((float(b["duration_s"]) / tot_dur) * 100.0, 1) if tot_dur > 0.0 else 0.0
         b["pct_tokens"] = round((int(b["useful_tokens"]) / tot_tok) * 100.0, 1) if tot_tok > 0 else 0.0
         touched = bool(b["tokens"] or b["useful_tokens"] or b["duration_s"] > 0.0 or b["agents"] or b["llm_calls"])
-        b["status"] = ("done" if touched else "pending") if is_archived else ("active" if pid == cur_act else ("done" if touched else "pending"))
+        b["status"] = "active" if (touched or (not is_archived and pid == cur_act)) else "idle"
     return {"phases": buckets, "current_phase": cur_act, "session_mode": "continuous"}
 
 
@@ -446,16 +447,47 @@ def _parse_bridge_messages(content: Any) -> list[str]:
     return out
 
 
+_BRIDGE_SEND_FALLBACK_RE = re.compile(
+    r"""bridge\.py["']?\s+(?:--?\S+(?:\s+"[^"]*"|\s+'[^']*'|\s+(?!send\b)[^\s"';&|]+)?\s+)*send\s+([^\n;&|]+)""",
+    re.IGNORECASE,
+)
+
+
+def _extract_send_tail_target(tail: str) -> str:
+    parts = tail.split()
+    k = 0
+    while k < len(parts):
+        tok = parts[k]
+        if tok.startswith("-") and tok not in _SHELL_SEPS:
+            k += 2 if ("=" not in tok and tok.lower() in _SEND_VAL_FLAGS) else 1
+            continue
+        if tok.startswith(("<<", "<", ">", "$(", "`")):
+            return ""
+        return _sanitize_peer_addr(tok)
+    return ""
+
+
 def _extract_bridge_send_targets(cmd_raw: Any) -> list[str]:
     if not isinstance(cmd_raw, str) or "bridge.py" not in cmd_raw.lower():
         return []
+    cmd = cmd_raw.strip()
+    for _ in range(2):
+        if len(cmd) >= 2 and cmd[0] == '"' and cmd[-1] == '"':
+            try:
+                unwrapped = json.loads(cmd)
+            except ValueError:
+                break
+            if isinstance(unwrapped, str) and unwrapped.strip():
+                cmd = unwrapped.strip()
+                continue
+        break
+    out: list[str] = []
     try:
-        lex = shlex.shlex(cmd_raw, posix=True, punctuation_chars=";&|")
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|")
         lex.whitespace_split = True
         toks = list(lex)
     except ValueError:
-        toks = cmd_raw.split()
-    out: list[str] = []
+        toks = []
     i = 0
     while i < len(toks):
         if Path(toks[i].replace("\\", "/")).name.lower() == "bridge.py":
@@ -471,6 +503,10 @@ def _extract_bridge_send_targets(cmd_raw: Any) -> list[str]:
                 i = j + 1
                 continue
         i += 1
+    if not out:
+        for m in _BRIDGE_SEND_FALLBACK_RE.finditer(cmd):
+            if dest := _extract_send_tail_target(m.group(1)):
+                out.append(dest)
     return out
 
 

@@ -666,6 +666,56 @@ else:
         self.assertEqual(res_ok["current_phase"], "validation")
         self.assertEqual([p["status"] for p in res_ok["phases"]], ["done", "done", "done", "active"])
 
+    def test_extract_bridge_send_targets_json_quoted_heredocs_and_continuous_neutral_status(self) -> None:
+        # JSON double-quoted CommandLine (1 and 2 levels)
+        single_json = json.dumps('python3 ~/.agent-bridge/bridge.py send claude:main "hello world"')
+        self.assertEqual(live_phases._extract_bridge_send_targets(single_json), ["claude:main"])
+        double_json = json.dumps(single_json)
+        self.assertEqual(live_phases._extract_bridge_send_targets(double_json), ["claude:main"])
+
+        # Heredoc with unmatched quote causing shlex ValueError
+        heredoc_cmd = (
+            "MSG=$(cat <<'EOF'\n"
+            "Don't break on single quote!\n"
+            "EOF\n"
+            ') && /usr/bin/python3 /home/user/.agent-bridge/bridge.py send remote:pc/claude:main "$MSG"'
+        )
+        self.assertEqual(live_phases._extract_bridge_send_targets(heredoc_cmd), ["remote:pc/claude:main"])
+
+        # Heredoc with --reply-to flag after send & inline subshell heredoc
+        heredoc_flag = (
+            'python3 ~/.agent-bridge/bridge.py send --reply-to m-42 agy:sub "$(cat <<\'EOF\'\n'
+            "it's ok\n"
+            'EOF\n)"'
+        )
+        self.assertEqual(live_phases._extract_bridge_send_targets(heredoc_flag), ["agy:sub"])
+
+        # Quoted bridge.py inside bash -c
+        bash_c = '''bash -c "python3 ~/.agent-bridge/bridge.py send vibe:helper 'ok'"'''
+        self.assertEqual(live_phases._extract_bridge_send_targets(bash_c), ["vibe:helper"])
+
+        # Non-send bridge calls remain empty
+        self.assertEqual(live_phases._extract_bridge_send_targets("python3 ~/.agent-bridge/bridge.py list"), [])
+        self.assertEqual(live_phases._extract_bridge_send_targets("python3 ~/.agent-bridge/bridge.py send"), [])
+
+        # build_continuous_phases emits only "active" / "idle" (no "done" / "pending")
+        pm = {
+            "conception": {"useful_tokens": 200, "tokens": 500, "llm_calls": 1, "duration_s": 5.0},
+            "planification": {"useful_tokens": 0, "tokens": 0, "llm_calls": 0, "duration_s": 0.0},
+            "production": {"useful_tokens": 400, "tokens": 900, "llm_calls": 1, "duration_s": 10.0},
+            "validation": {"useful_tokens": 0, "tokens": 0, "llm_calls": 0, "duration_s": 0.0},
+        }
+        for archived in (False, True):
+            cont = live_phases.build_continuous_phases(
+                agents=[{"id": "root-1", "depth": 0, "source": "root", "useful_tokens": 600, "duration_s": 15.0}],
+                signals={"last_phase": "conception"},
+                is_archived=archived,
+                root_phase_metrics=pm,
+            )
+            by_id = {p["id"]: p["status"] for p in cont["phases"]}
+            self.assertEqual(by_id, {"conception": "active", "planification": "idle", "production": "active", "validation": "idle"})
+            self.assertFalse(any(s in ("done", "pending") for s in by_id.values()))
+
 
 if __name__ == "__main__":
     unittest.main()

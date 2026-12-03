@@ -15,6 +15,7 @@ from typing import Any, Callable, Optional, Sequence
 from _shared.diaulos_reader import read_diaulos_state
 from _shared.path_safety import is_symlink_or_junction, safe_home_dir
 from _shared.signal_bus import list_topic_signals
+from _shared.token_efficiency import finalize_efficiency, new_efficiency_acc, update_efficiency_acc
 from _shared.transcript_reader import extract_shell_nonzero_code, is_worktree_path, normalize_worktree_path, parse_iso_ts, read_jsonl_incremental, strip_file_uri
 from core.registry import resolve_gravity_home
 from dashboard.providers import enforce_payload_budget, normalize_plugin_roots, read_json_ro, short_digest, stat_token, truncate_preview, unchanged_response
@@ -152,7 +153,7 @@ def _new_transcript_acc() -> dict[str, Any]:
         "last_planner_has_tools": False, "last_planner_terminal_tool": "", "trailing_after_planner_count": 0,
         "trailing_after_planner_all_clean_generic": False, "wf_child_refs": {}, "phase_signals": new_phase_signals(),
         "phase_metrics": new_phase_metrics(), "continuous_signals": new_phase_signals(), "continuous_metrics": new_phase_metrics(),
-        "has_swarm_activity": False, "has_goal_signal": False, "has_bridge_signal": False, "has_architect_cycle_prompt": False, "active_intervals": [],
+        "has_swarm_activity": False, "has_goal_signal": False, "has_bridge_signal": False, "has_architect_cycle_prompt": False, "active_intervals": [], "eff_acc": new_efficiency_acc(),
     }
 
 
@@ -185,6 +186,7 @@ def _apply_transcript_obj(acc: dict[str, Any], obj: dict[str, Any], agent_id: st
     if clean_step is not None:
         acc["last_step_index"] = max(acc["last_step_index"], clean_step)
     step_type, status = str(obj.get("type") or "").strip(), str(obj.get("status") or "").strip()
+    update_efficiency_acc(acc.setdefault("eff_acc", new_efficiency_acc()), obj)
     update_root_phase_acc(acc, obj, prev_ts=prev_ts, cur_ts=ts, require_conception=is_root)
     update_diaulos_acc(acc, obj)
     if prev_ts and ts and is_active_step_gap(step_type, obj.get("content")) and (dt0 := parse_iso_ts(prev_ts)) is not None and (dt1 := parse_iso_ts(ts)) is not None:
@@ -543,6 +545,28 @@ def _build_session_item(r: dict[str, Any], active_captures: dict[str, Any], reco
     }
 
 
+def _dedupe_sessions(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    best: dict[str, tuple[tuple[bool, bool, bool, bool], int, dict[str, Any]]] = {}
+    for idx, it in enumerate(items):
+        cid = str(it.get("conversation_id") or "").strip()
+        if not cid:
+            continue
+        rank = (bool(it.get("captured")), bool(it.get("is_live")), not bool(it.get("archived")), not bool(it.get("archive_only")))
+        prev = best.get(cid)
+        if prev is None or rank > prev[0]:
+            best[cid] = (rank, idx, it)
+    return [v[2] for v in sorted(best.values(), key=lambda x: x[1])]
+
+
+def _eff_fields(eff: dict[str, Any], last_ctx: int) -> dict[str, Any]:
+    auto_c, manual_c = int(eff.get("auto_compact_count") or 0), int(eff.get("manual_compact_count") or 0)
+    return {
+        "auto_compact_count": auto_c, "manual_compact_count": manual_c,
+        "compaction_count": int(eff.get("compaction_count") if eff.get("compaction_count") is not None else (auto_c + manual_c)),
+        "compact_recommended": last_ctx >= COMPACT_CONTEXT_THRESHOLD or auto_c >= 1, "efficiency": eff,
+    }
+
+
 def get_live_session_state(
     session_id: str = "", since_signature: str = "", include_events: bool = True, full_conversation: bool = False, *,
     ws: str = "", gravity_home: Optional[Path] = None, brain_dir: Optional[Path] = None, metrics_home: Optional[Path] = None,
@@ -652,10 +676,11 @@ def get_live_session_state(
     if since_signature and since_signature == sig:
         return unchanged_response(sig)
 
-    sessions_list = [_build_session_item(r, active_captures, recorded_by_cid, session_meta) for r in roots]
+    sessions_list = _dedupe_sessions([_build_session_item(r, active_captures, recorded_by_cid, session_meta) for r in roots])
     if selected is None:
         empty_phases = build_live_phases(wf_state, architect_state=architect_state)
-        resp = {"changed": True, "unchanged": False, "signature": sig, "available": False, "brain_dir": str(b_dir), "sessions": sessions_list, "selected_session": None, "session_started_at": "", "session_last_ts": "", "session_mode": "cycle", "last_context_tokens": 0, "compact_recommended": False, "diaulos": build_live_diaulos((), diaulos_fs), "agents": [], "recent_events": [], "summary": {"total_agents": 0, "active_agents": 0, "waiting_agents": 0, "done_agents": 0, "error_agents": 0, "duration_s": 0.0, "active_s": 0.0, "wall_clock_s": 0.0, "sum_agent_active_s": 0.0, "session_started_at": "", "session_last_ts": "", "last_context_tokens": 0, "compact_recommended": False, "session_mode": "cycle"}, "workflow": wf_slim, "phases": empty_phases["phases"], "current_phase": empty_phases["current_phase"]}
+        empty_ef = _eff_fields(finalize_efficiency(new_efficiency_acc()), 0)
+        resp = {"changed": True, "unchanged": False, "signature": sig, "available": False, "brain_dir": str(b_dir), "sessions": sessions_list, "selected_session": None, "session_started_at": "", "session_last_ts": "", "session_mode": "cycle", "last_context_tokens": 0, **empty_ef, "diaulos": build_live_diaulos((), diaulos_fs), "agents": [], "recent_events": [], "summary": {"total_agents": 0, "active_agents": 0, "waiting_agents": 0, "done_agents": 0, "error_agents": 0, "duration_s": 0.0, "active_s": 0.0, "wall_clock_s": 0.0, "sum_agent_active_s": 0.0, "session_started_at": "", "session_last_ts": "", "last_context_tokens": 0, "session_mode": "cycle", **empty_ef}, "workflow": wf_slim, "phases": empty_phases["phases"], "current_phase": empty_phases["current_phase"]}
         return {**resp, "warnings": extra_warnings} if extra_warnings else resp
     if selected.get("archive_only"):
         ao_payload = project_session_detail_to_live(detail_res, fallback_entry=selected.get("rec_meta") or sel_rec, cid=sel_cid_str, sessions_list=sessions_list, brain_dir=str(b_dir), signature=sig, wf_slim=wf_slim, architect_state=architect_state)
@@ -663,12 +688,21 @@ def get_live_session_state(
         ao_det = detail_res.get("detail") if isinstance(detail_res, dict) and isinstance(detail_res.get("detail"), dict) else {}
         ao_mode = normalize_session_mode(ao_rec.get("session_mode") or ao_det.get("session_mode") or sel_rec.get("session_mode"))
         ao_ctx = int((ao_payload.get("summary") or {}).get("context_tokens") or 0)
-        ao_cmp = ao_ctx >= COMPACT_CONTEXT_THRESHOLD
-        ao_payload.update({"session_mode": ao_mode, "last_context_tokens": ao_ctx, "compact_recommended": ao_cmp, "diaulos": build_live_diaulos((), diaulos_fs, self_cid=sel_cid_str, seed_diaulos=ao_det.get("diaulos") or ao_rec.get("diaulos"))})
+        ao_eff_src = ao_det.get("efficiency") if isinstance(ao_det.get("efficiency"), dict) else (ao_rec.get("efficiency") if isinstance(ao_rec.get("efficiency"), dict) else None)
+        ao_eff = dict(ao_eff_src) if ao_eff_src is not None else finalize_efficiency(new_efficiency_acc())
+        for k in ("auto_compact_count", "manual_compact_count", "compaction_count"):
+            if k not in (ao_eff_src or {}) and ao_rec.get(k) is not None:
+                ao_eff[k] = max(0, int(ao_rec.get(k) or 0))
+        if ao_eff_src is None and ao_rec.get("compaction_count") is None:
+            ao_eff["compaction_count"] = int(ao_eff["auto_compact_count"]) + int(ao_eff["manual_compact_count"])
+        ao_ef = _eff_fields(ao_eff, ao_ctx)
+        ao_payload.update({"session_mode": ao_mode, "last_context_tokens": ao_ctx, **ao_ef, "diaulos": build_live_diaulos((), diaulos_fs, self_cid=sel_cid_str, seed_diaulos=ao_det.get("diaulos") or ao_rec.get("diaulos"))})
         if isinstance((ao_sum := ao_payload.get("summary")), dict):
-            ao_sum.update({"session_mode": ao_mode, "last_context_tokens": ao_ctx, "compact_recommended": ao_cmp})
+            ao_sum.update({"session_mode": ao_mode, "last_context_tokens": ao_ctx, **ao_ef})
         if isinstance((sel_ao := ao_payload.get("selected_session")), dict):
-            sel_ao.update({"session_key": sel_key_str, "hidden_subagents_count": 0, "windowed": False, "full_conversation": bool(full_conversation), "session_mode": ao_mode, "last_context_tokens": ao_ctx, "compact_recommended": ao_cmp})
+            ao_proj = str(sel_ao.get("project") or root_ws)
+            ao_ws_kind = _classify_workspace_kind(ao_proj, root_cwd, root_ws=root_ws) if (root_cwd or (ao_proj and ao_proj != "workspace")) else str(sel_ao.get("workspace_kind") or "code")
+            sel_ao.update({"session_key": sel_key_str, "workspace_kind": ao_ws_kind, "hidden_subagents_count": 0, "windowed": False, "full_conversation": bool(full_conversation), "session_mode": ao_mode, "last_context_tokens": ao_ctx, **ao_ef})
         return enforce_payload_budget(ao_payload, ("recent_events", "agents", "sessions"), max_bytes=MAX_PAYLOAD_BYTES)
 
     sel_cid, sg = selected["cid"], selected["sg"]
@@ -731,26 +765,29 @@ def get_live_session_state(
     session_active_s = round(intervals_duration_s(merge_active_intervals(agent_interval_lists)), 1)
     sum_agent_active_s = round(sum(float(a.get("active_s") or 0.0) for a in agents), 1)
     sel_updated_at = str((sel_cap or {}).get("updated_at") or ("" if isolate_reused else (sel_rec.get("archived_at") or sel_rec.get("ended_at"))) or sel_meta.get("updated_at") or session_last_ts or "")
-    last_context_tokens = int(agents[0]["context_tokens"]) if agents else 0
-    compact_recommended = last_context_tokens >= COMPACT_CONTEXT_THRESHOLD
+    session_ws_kind = _classify_workspace_kind(root_ws, root_cwd, root_ws=root_ws) if (root_cwd or (root_ws and root_ws != "workspace")) else r_kind
+    root_useful = agents[0]["useful_tokens"] if agents else (root_acc["input_tokens"] + root_acc["output_tokens"])
+    eff = finalize_efficiency(root_acc.get("eff_acc") or new_efficiency_acc(), root_useful_tokens=root_useful, total_useful_tokens=tot_useful)
+    last_context_tokens = int(agents[0]["context_tokens"]) if (agents and agents[0]["context_tokens"]) else int(eff.get("last_context_tokens") or 0)
+    ef = _eff_fields(eff, last_context_tokens)
     payload: dict[str, Any] = {
         "changed": True, "unchanged": False, "signature": sig, "available": True, "archive_only": False, "brain_dir": str(b_dir), "sessions": sessions_list,
-        "session_started_at": session_started_at, "session_last_ts": session_last_ts, "session_mode": session_mode, "last_context_tokens": last_context_tokens, "compact_recommended": compact_recommended,
+        "session_started_at": session_started_at, "session_last_ts": session_last_ts, "session_mode": session_mode, "last_context_tokens": last_context_tokens, **ef,
         "selected_session": {
             "conversation_id": sel_cid, "session_key": sel_key_str,
             "label": str((sel_cap or {}).get("label") or ("" if isolate_reused else sel_rec.get("label")) or swarm_title or goal_title or f"session-{sel_cid[:8]}"),
-            "project": root_ws, "workspace_kind": r_kind, "captured": sel_cap is not None, "archived": is_arch, "recorded": bool((not isolate_reused and sel_rec) or is_arch),
+            "project": root_ws, "workspace_kind": session_ws_kind, "captured": sel_cap is not None, "archived": is_arch, "recorded": bool((not isolate_reused and sel_rec) or is_arch),
             "detail_slug": "" if isolate_reused else str(sel_rec.get("detail_slug") or ""), "is_live": not is_arch, "archive_only": False,
             "category": str(selected.get("category") or ("archived" if is_arch else ("active" if sel_cap is not None else "recent"))),
             "updated_at": sel_updated_at, "start_step": (sel_cap or {}).get("start_step"), "hidden_subagents_count": hidden_subagents_count,
             "windowed": is_windowed, "full_conversation": bool(full_conversation), "swarm_title": swarm_title, "goal_title": goal_title,
             "last_step_index": root_acc["last_step_index"], "started_at": session_started_at, "session_started_at": session_started_at,
             "session_last_ts": session_last_ts, "last_ts": root_acc["last_ts"], "phases": phases_info["phases"], "current_phase": phases_info["current_phase"],
-            "session_mode": session_mode, "last_context_tokens": last_context_tokens, "compact_recommended": compact_recommended,
+            "session_mode": session_mode, "last_context_tokens": last_context_tokens, **ef,
         },
         "agents": agents, "recent_events": all_events if include_events else [],
         "diaulos": build_live_diaulos(agent_diaulos_accs, diaulos_fs, self_cid=sel_cid),
-        "summary": {"total_agents": len(agents), "active_agents": sc["active"], "waiting_agents": sc["waiting"], "done_agents": sc["done"], "error_agents": sc["error"], "useful_tokens": tot_useful, "cache_read_tokens": tot_cache, "cache_hit_pct": round((tot_cache / tot_prompt) * 100.0, 2) if tot_prompt > 0 else 0.0, "max_context_tokens": max((a["max_context_tokens"] for a in agents), default=0), "context_tokens": agents[0]["context_tokens"], "last_context_tokens": last_context_tokens, "compact_recommended": compact_recommended, "session_mode": session_mode, "thinking_est_tokens": sum(a["thinking_est_tokens"] for a in agents), "llm_calls": sum(a["llm_calls"] for a in agents), "tool_calls": sum(a["tool_calls"] for a in agents), "error_count": sum(a["error_count"] for a in agents), "duration_s": session_active_s, "active_s": session_active_s, "wall_clock_s": wall_clock_s, "sum_agent_active_s": sum_agent_active_s, "session_started_at": session_started_at, "session_last_ts": session_last_ts, "background_tasks": root_task_logs_count},
+        "summary": {"total_agents": len(agents), "active_agents": sc["active"], "waiting_agents": sc["waiting"], "done_agents": sc["done"], "error_agents": sc["error"], "useful_tokens": tot_useful, "cache_read_tokens": tot_cache, "cache_hit_pct": round((tot_cache / tot_prompt) * 100.0, 2) if tot_prompt > 0 else 0.0, "max_context_tokens": max((a["max_context_tokens"] for a in agents), default=0), "context_tokens": agents[0]["context_tokens"] if agents else 0, "last_context_tokens": last_context_tokens, "session_mode": session_mode, **ef, "thinking_est_tokens": sum(a["thinking_est_tokens"] for a in agents), "llm_calls": sum(a["llm_calls"] for a in agents), "tool_calls": sum(a["tool_calls"] for a in agents), "error_count": sum(a["error_count"] for a in agents), "duration_s": session_active_s, "active_s": session_active_s, "wall_clock_s": wall_clock_s, "sum_agent_active_s": sum_agent_active_s, "session_started_at": session_started_at, "session_last_ts": session_last_ts, "background_tasks": root_task_logs_count},
         "workflow": wf_slim, "phases": phases_info["phases"], "current_phase": phases_info["current_phase"],
     }
     return enforce_payload_budget(payload, ("recent_events", "agents", "sessions"), max_bytes=MAX_PAYLOAD_BYTES)

@@ -1224,12 +1224,10 @@ elif a.view == "session-detail":
             _write_spi_plugin(plugins_root, mod_id="metrics", plugin_name="gravity-metrics", script_body=coll_spi, views=["metrics", "live-meta", "session-detail"], actions=[])
 
             st_def = api.get_live_session_state(gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root])
-            self.assertEqual([s["session_key"] for s in st_def["sessions"]], [live_cid, "old-run-2", "old-run-1", purged_cid])
+            self.assertEqual([s["session_key"] for s in st_def["sessions"]], [live_cid, purged_cid])
             by_key = {s["session_key"]: s for s in st_def["sessions"]}
             self.assertTrue(by_key[live_cid]["is_live"])
             self.assertTrue(by_key[live_cid]["captured"])
-            self.assertEqual((by_key["old-run-1"]["conversation_id"], by_key["old-run-1"]["archive_only"], by_key["old-run-1"]["archived"], by_key["old-run-1"]["captured"], by_key["old-run-1"]["label"]), (live_cid, True, True, False, "Old Run 1"))
-            self.assertEqual((by_key["old-run-2"]["conversation_id"], by_key["old-run-2"]["archive_only"], by_key["old-run-2"]["label"]), (live_cid, True, "Old Run 2"))
 
             st_old1 = api.get_live_session_state(session_id="old-run-1", since_signature=st_def["signature"], gravity_home=g_home, brain_dir=brain, metrics_home=m_home, workflow_home=wf_home, plugin_roots=[plugins_root])
             self.assertTrue(st_old1["changed"])

@@ -296,10 +296,11 @@ class TestLiveContinuousAndContextAlert(unittest.TestCase):
             self.assertTrue(st1["summary"]["compact_recommended"])
             self.assertTrue(st1["selected_session"]["compact_recommended"])
             by_id = {p["id"]: p for p in st1["phases"]}
-            self.assertEqual(by_id["planification"]["status"], "pending")
-            self.assertEqual(by_id["production"]["status"], "done")
-            self.assertEqual(by_id["validation"]["status"], "done")
+            self.assertEqual(by_id["planification"]["status"], "idle")
+            self.assertEqual(by_id["production"]["status"], "active")
+            self.assertEqual(by_id["validation"]["status"], "active")
             self.assertEqual(by_id["conception"]["status"], "active")
+            self.assertTrue(all(p["status"] in ("active", "idle") for p in st1["phases"]))
             self.assertAlmostEqual(sum(p["pct_duration"] for p in st1["phases"]), 100.0, delta=0.2)
             self.assertAlmostEqual(sum(p["pct_tokens"] for p in st1["phases"]), 100.0, delta=0.2)
 
@@ -340,6 +341,12 @@ class TestLiveContinuousAndContextAlert(unittest.TestCase):
                 session_id=cid2, gravity_home=g_home, brain_dir=brain, metrics_home=m_home, plugin_roots=[plugins_root]
             )
             self.assertEqual(st3["session_mode"], "continuous")
+            self.assertTrue(all(p["status"] in ("active", "idle") for p in st3["phases"]))
+            self.assertEqual(st3["summary"]["auto_compact_count"], 0)
+            self.assertEqual(st3["summary"]["manual_compact_count"], 0)
+            self.assertEqual(st3["summary"]["compaction_count"], 0)
+            self.assertIsInstance(st3["summary"]["efficiency"], dict)
+            self.assertIsInstance(st3["selected_session"]["efficiency"], dict)
 
 
 if __name__ == "__main__":
