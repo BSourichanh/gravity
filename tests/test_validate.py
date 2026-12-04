@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -428,6 +429,28 @@ class TestValidate(unittest.TestCase):
             self.assertIn("15360", joined)
             self.assertIn("Chemin personnel", joined)
             self.assertIn("docs/absent.md", joined)
+
+    def test_dry_run_timeouts_are_reported_cleanly(self) -> None:
+        timeout_exc = subprocess.TimeoutExpired(cmd=["python3"], timeout=10)
+
+        rep_e2e_check = plugin_validator.Report()
+        with mock.patch.object(plugin_validator.subprocess, "run", side_effect=timeout_exc):
+            plugin_validator._run_e2e_dry_run(PLUGIN_ROOT, rep_e2e_check)
+        self.assertFalse(rep_e2e_check.ok(strict=True))
+        self.assertTrue(any("init_env.py --check" in e and "timeout" in e.lower() for e in rep_e2e_check.errors))
+
+        ok_check = subprocess.CompletedProcess(args=["init_env.py"], returncode=0, stdout="{}", stderr="")
+        rep_e2e_init = plugin_validator.Report()
+        with mock.patch.object(plugin_validator.subprocess, "run", side_effect=[ok_check, timeout_exc]):
+            plugin_validator._run_e2e_dry_run(PLUGIN_ROOT, rep_e2e_init)
+        self.assertFalse(rep_e2e_init.ok(strict=True))
+        self.assertTrue(any("init_env.py expiré" in e for e in rep_e2e_init.errors))
+
+        rep_mcp = plugin_validator.Report()
+        with mock.patch.object(plugin_validator.subprocess, "run", side_effect=timeout_exc):
+            plugin_validator._run_mcp_dry_run(PLUGIN_ROOT, rep_mcp)
+        self.assertFalse(rep_mcp.ok(strict=True))
+        self.assertTrue(any("Dry-run MCP expiré" in e for e in rep_mcp.errors))
 
 
 if __name__ == "__main__":

@@ -625,8 +625,9 @@ def audit_ecosystem(
             item["static_checks"] = srep["checks"]
             item["warnings"] = list(srep["warnings"])
             item["errors"] = [*(item.get("errors") or []), *srep["errors"]]
-            item["ok"] = bool(item.get("ok")) and not item["errors"] and (not strict or not item["warnings"])
-            item["status"] = "PASS" if item["ok"] else ("WARN" if item["warnings"] else "FAIL")
+            par_ok = bool(item.get("ok"))
+            item["ok"] = par_ok and not item["errors"] and (not strict or not item["warnings"])
+            item["status"] = "FAIL" if (item["errors"] or not par_ok) else ("WARN" if item["warnings"] else "PASS")
 
     pass_count = sum(1 for r in par_report["repos"] if r.get("ok"))
     total_errors = sum(len(r.get("errors") or []) for r in par_report["repos"]) + len(cross_repo["errors"])

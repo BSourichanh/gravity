@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import subprocess
 import sys
 from typing import Any, Optional, Sequence
 
@@ -30,6 +31,9 @@ TIERS: dict[int, tuple[str, ...]] = {
     2: ("gravity", "gravity-workflow", "gravity-metrics"),
     3: TOPOLOGICAL_ORDER,
 }
+PREFLIGHT_TIMEOUT_S = 30
+REGISTRY_TIMEOUT_S = 30
+INSTALLER_TIMEOUT_S = 120
 
 
 def _configure_stdio() -> None:
@@ -197,7 +201,14 @@ def _run_sync_shared_preflight(
         ",".join(ordered_repos),
         "--json",
     ]
-    proc = run_subprocess_no_shell(cmd, cwd=sync_script.parent.parent, timeout=None)
+    try:
+        proc = run_subprocess_no_shell(cmd, cwd=sync_script.parent.parent, timeout=PREFLIGHT_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "returncode": 124,
+            "error": f"sync_shared.py --check timed out after {PREFLIGHT_TIMEOUT_S}s",
+        }, False
     parsed: Any = None
     if proc.stdout.strip():
         try:
@@ -241,7 +252,18 @@ def _run_registry_post_step(
         cmd = [sys.executable, "-B", str(init_script), "--status", "--json"]
         mode = "status"
 
-    proc = run_subprocess_no_shell(cmd, cwd=init_script.parent.parent, timeout=None)
+    try:
+        proc = run_subprocess_no_shell(cmd, cwd=init_script.parent.parent, timeout=REGISTRY_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        msg = f"init_env.py timed out after {REGISTRY_TIMEOUT_S}s"
+        return {
+            "status": "error",
+            "mode": mode,
+            "script": str(init_script),
+            "returncode": 124,
+            "stderr": msg,
+            "error": msg,
+        }, False
     parsed: Any = None
     if proc.stdout.strip():
         try:
@@ -390,7 +412,15 @@ def orchestrate(
         repo_dir = resolved_root / repo_name
         installer = repo_dir / "install.py"
         cmd = [sys.executable, "-B", str(installer), *installer_args]
-        proc = run_subprocess_no_shell(cmd, cwd=repo_dir, timeout=None)
+        try:
+            proc = run_subprocess_no_shell(cmd, cwd=repo_dir, timeout=INSTALLER_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            proc = subprocess.CompletedProcess(
+                args=cmd,
+                returncode=124,
+                stdout="",
+                stderr=f"Installer timed out after {INSTALLER_TIMEOUT_S}s",
+            )
         entry = {
             "repo": repo_name,
             "installer": str(installer),

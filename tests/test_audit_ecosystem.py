@@ -679,6 +679,119 @@ class TestAuditEcosystem(unittest.TestCase):
             p_ok = _run_auditor(["--repos-root", str(root), "--strict", "--json"])
             self.assertEqual(p_ok.returncode, 0, msg=p_ok.stdout + p_ok.stderr)
 
+    def test_verify_parallel_status_prioritizes_fail_over_warn(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repos = ("gravity", "gravity-workflow")
+            for name in repos:
+                _create_compliant_repo(root, name, with_rules=(name != "gravity-workflow"))
+
+            fake_par = {
+                "ok": False, "mode": "verify-parallel", "strict": True, "repos_root": str(root),
+                "max_workers": 4, "duration_s": 0.1,
+                "repos": [
+                    {"repo": "gravity", "ok": True, "status": "PASS", "errors": [], "checks": {}},
+                    {"repo": "gravity-workflow", "ok": False, "status": "FAIL", "errors": [], "checks": {}},
+                ],
+                "summary": {"repo_count": 2, "pass_count": 1, "fail_count": 1, "total_errors": 0, "checks_total": 0, "checks_passed": 0, "checks_failed": 0},
+            }
+            fake_static = [
+                {"repo": "gravity", "path": str(root / "gravity"), "exists": True, "status": "FAIL", "errors": ["INT-01: broken"], "warnings": ["rules D4 > 600o"], "infos": [], "checks": {}},
+                {"repo": "gravity-workflow", "path": str(root / "gravity-workflow"), "exists": True, "status": "WARN", "errors": [], "warnings": ["monolith warn"], "infos": [], "checks": {}},
+            ]
+            fake_cross = {"errors": [], "warnings": [], "rules_total_bytes": 100}
+            with mock.patch.object(ae, "audit_repo", side_effect=fake_static), mock.patch.object(ae, "audit_cross_repo", return_value=fake_cross), mock.patch.object(ae, "verify_ecosystem_parallel", return_value=fake_par):
+                rep_strict = ae.audit_ecosystem(root, repos, strict=True, verify_parallel=True)
+            by_repo = {r["repo"]: r for r in rep_strict["repos"]}
+            self.assertEqual((by_repo["gravity"]["ok"], by_repo["gravity"]["status"]), (False, "FAIL"))
+            self.assertEqual((by_repo["gravity-workflow"]["ok"], by_repo["gravity-workflow"]["status"]), (False, "FAIL"))
+
+            fake_par_ns = {**fake_par, "repos": [dict(r) for r in fake_par["repos"]]}
+            with mock.patch.object(ae, "audit_repo", side_effect=fake_static), mock.patch.object(ae, "audit_cross_repo", return_value=fake_cross), mock.patch.object(ae, "verify_ecosystem_parallel", return_value=fake_par_ns):
+                rep_nonstrict = ae.audit_ecosystem(root, repos, strict=False, verify_parallel=True)
+            ns_by_repo = {r["repo"]: r for r in rep_nonstrict["repos"]}
+            self.assertEqual((ns_by_repo["gravity"]["ok"], ns_by_repo["gravity"]["status"]), (False, "FAIL"))
+            self.assertEqual((ns_by_repo["gravity-workflow"]["ok"], ns_by_repo["gravity-workflow"]["status"]), (False, "FAIL"))
+
+            fake_par_warn = lambda: {
+                "ok": True, "mode": "verify-parallel", "strict": False, "repos_root": str(root), "max_workers": 4, "duration_s": 0.1,
+                "repos": [{"repo": "gravity", "ok": True, "status": "PASS", "errors": [], "checks": {}}],
+                "summary": {"repo_count": 1, "pass_count": 1, "fail_count": 0, "total_errors": 0, "checks_total": 0, "checks_passed": 0, "checks_failed": 0},
+            }
+            fake_static_warn = [{"repo": "gravity", "path": str(root / "gravity"), "exists": True, "status": "WARN", "errors": [], "warnings": ["rules D4 > 600o"], "infos": [], "checks": {}}]
+            with mock.patch.object(ae, "audit_repo", side_effect=fake_static_warn), mock.patch.object(ae, "audit_cross_repo", return_value=fake_cross), mock.patch.object(ae, "verify_ecosystem_parallel", return_value=fake_par_warn()):
+                rep_warn = ae.audit_ecosystem(root, ("gravity",), strict=True, verify_parallel=True)
+            self.assertEqual((rep_warn["ok"], rep_warn["repos"][0]["status"]), (False, "WARN"))
+            with mock.patch.object(ae, "audit_repo", side_effect=fake_static_warn), mock.patch.object(ae, "audit_cross_repo", return_value=fake_cross), mock.patch.object(ae, "verify_ecosystem_parallel", return_value=fake_par_warn()):
+                rep_warn_ns = ae.audit_ecosystem(root, ("gravity",), strict=False, verify_parallel=True)
+            self.assertEqual((rep_warn_ns["ok"], rep_warn_ns["repos"][0]["ok"], rep_warn_ns["repos"][0]["status"]), (True, True, "WARN"))
+
+    def test_shared_metrics_captures_ro_isolation_symlinks_and_bounded_reads(self) -> None:
+        if str(REPO_ROOT / "shared") not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT / "shared"))
+        from gravity_shared import metrics_captures as mc  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            host_mh, host_gh, iso_gemini = tmp_path / "host-mh", tmp_path / "host-gh", tmp_path / "iso-gemini"
+            iso_store = iso_gemini / "gravity" / "metrics"
+            (iso_store / "data").mkdir(parents=True)
+            host_mh.mkdir(parents=True)
+
+            with mock.patch.dict(os.environ, {"GRAVITY_METRICS_HOME": str(host_mh), "GRAVITY_HOME": str(host_gh)}):
+                self.assertEqual(mc.resolve_metrics_home_ro(gemini_home=iso_gemini), iso_store)
+                self.assertEqual(mc.resolve_metrics_home_ro(metrics_home=host_mh), host_mh)
+            with mock.patch("gravity_shared.metrics_captures.safe_home_dir", return_value=tmp_path):
+                self.assertEqual(mc.resolve_metrics_home_ro(gemini_home="~//sub"), tmp_path / "sub" / "gravity" / "metrics")
+
+            (iso_store / "active_captures.json").write_bytes(
+                b"\xef\xbb\xbf" + json.dumps({"captures": {"cid-active": {"project": "gravity", "session_mode": "continuous"}}}).encode("utf-8")
+            )
+            (iso_store / "data" / "history.jsonl").write_text(
+                "\n".join(["not-json", json.dumps({"conversation_id": "cid-open", "status": "open"}), json.dumps({"conversation_id": "cid-sealed", "status": "archived"})]) + "\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"GRAVITY_METRICS_HOME": str(host_mh), "GRAVITY_HOME": str(host_gh)}):
+                self.assertEqual(set(mc.read_active_captures_ro(gemini_home=iso_gemini).keys()), {"cid-active"})
+                self.assertTrue(mc.is_cid_captured_or_sealed_ro("cid-active", gemini_home=iso_gemini))
+                self.assertTrue(mc.is_cid_captured_or_sealed_ro("cid-sealed", gemini_home=iso_gemini))
+                self.assertFalse(mc.is_cid_captured_or_sealed_ro("cid-open", gemini_home=iso_gemini))
+                self.assertFalse(mc.is_cid_captured_or_sealed_ro("cid-missing", gemini_home=iso_gemini))
+
+            pad_line = json.dumps({"conversation_id": "cid-pad", "status": "archived", "note": "x" * 200}) + "\n"
+            tail_line = json.dumps({"conversation_id": "cid-beyond-cap", "status": "archived"}) + "\n"
+            (iso_store / "data" / "history.jsonl").write_text((pad_line * 4) + tail_line, encoding="utf-8")
+            self.assertFalse(mc.is_cid_sealed_ro("cid-beyond-cap", gemini_home=iso_gemini, max_history_bytes=300))
+            self.assertTrue(mc.is_cid_sealed_ro("cid-beyond-cap", gemini_home=iso_gemini, max_history_bytes=4096))
+            self.assertEqual(mc.read_active_captures_ro(gemini_home=iso_gemini, max_bytes=16), {})
+
+            # Oversized line is drained safely without preventing subsequent line lookup
+            oversized = json.dumps({"conversation_id": "cid-huge", "status": "archived", "note": "x" * 200}) + "\n"
+            (iso_store / "data" / "history.jsonl").write_text(oversized + tail_line, encoding="utf-8")
+            self.assertFalse(mc._scan_history_file_for_sealed_cid(iso_store / "data" / "history.jsonl", "cid-huge", max_bytes=4096, max_line_bytes=64))
+            self.assertTrue(mc._scan_history_file_for_sealed_cid(iso_store / "data" / "history.jsonl", "cid-beyond-cap", max_bytes=4096, max_line_bytes=64))
+
+            outside = tmp_path / "outside.json"
+            outside.write_text('{"captures": {"cid-leak": {"project": "x"}}}', encoding="utf-8")
+            (iso_store / "active_captures.json").unlink()
+            os.symlink(outside, iso_store / "active_captures.json")
+            self.assertEqual(mc.read_active_captures_ro(gemini_home=iso_gemini), {})
+
+            (iso_store / "data" / "history.jsonl").unlink()
+            os.symlink(outside, iso_store / "data" / "history.jsonl")
+            self.assertFalse(mc.is_cid_sealed_ro("cid-beyond-cap", gemini_home=iso_gemini))
+
+            sym_gemini = tmp_path / "sym-gemini"
+            os.symlink(iso_gemini, sym_gemini)
+            self.assertIsNone(mc.resolve_metrics_home_ro(gemini_home=sym_gemini))
+
+            sym_data_store, outside_dir = tmp_path / "sym-data-store", tmp_path / "outside-dir"
+            sym_data_store.mkdir()
+            outside_dir.mkdir()
+            (outside_dir / "history.jsonl").write_text(tail_line, encoding="utf-8")
+            os.symlink(outside_dir, sym_data_store / "data")
+            self.assertFalse(mc.is_cid_sealed_ro("cid-beyond-cap", metrics_home=sym_data_store))
+
 
 if __name__ == "__main__":
     unittest.main()

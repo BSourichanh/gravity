@@ -6,6 +6,14 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 ## [Unreleased]
 
 ### Added
+- **[TASK-AUD-09] Lecteur RO `_shared/metrics_captures.py` & durcissement scripts (`SPEC-AUD-02`, `AC-3`) :**
+  - `shared/gravity_shared/metrics_captures.py` projeté vers `plugin/_shared/metrics_captures.py` + `plugin/.shared_manifest.json` : lecteur RO 100 % stdlib (`resolve_metrics_home_ro`, `read_active_captures_ro`, `is_cid_sealed_ro`, `is_cid_captured_or_sealed_ro`) ignorant `GRAVITY_METRICS_HOME`/`GRAVITY_HOME` quand `gemini_home` ou `metrics_home` est explicite, rejetant les symlinks/jonctions et bornant les lectures (`active_captures.json` et streaming borné sur `history.jsonl`).
+  - `tests/test_audit_ecosystem.py`, `tests/test_validate.py` & `tests/test_ecosystem_install.py` : couverture lecteur `metrics_captures`, priorité `FAIL` sur `WARN` en `--verify-parallel` et gestion `subprocess.TimeoutExpired`.
+
+### Fixed
+- **[TASK-AUD-09] Priorité `FAIL` sur `WARN` & timeouts bornés (`SPEC-AUD-02`, `AC-3`) :**
+  - `scripts/audit_ecosystem.py` : évaluation de `FAIL` (`errors` ou échec parallèle) avant `WARN` dans `audit_ecosystem(..., verify_parallel=True)`.
+  - `shared/gravity_shared/installer_core.py`, `scripts/ecosystem_install.py` & `plugin/scripts/validate.py` : timeouts bornés et capture propre de `subprocess.TimeoutExpired`.
 - **[TASK-UX-38] Purge `workspace` MCP & seuil HTML `512 Ko` dans `test_mcp_server.py` (`SPEC-UX-12`, `AC-2`, `AC-3`, `AC-5`) :**
   - `plugin/dashboard/api.py` & `plugin/mcp/tools_schema.py` : ajout de `"workspace"` à `ALLOWED_PURGE_SCOPES` et à l'`enum` `scope` de `gravity_metrics_action` (`11` outils `EXPECTED_MCP_TOOLS` inchangés) ; validation stricte d'un `workspace` non vide (`.strip()`) et propagation `params["workspace"]` dans `run_metrics_cli_action` pour `action="purge", scope="workspace"`.
   - `tests/test_mcp_server.py` & `tests/test_metrics_purge_api.py` : alignement du seuil HTML sur `512 * 1024` (`MCP_HTML_WARN_BYTES`) et couverture de bout en bout `gravity_metrics_action` `scope="workspace"` (nominal + rejet `workspace` vide/manquant).

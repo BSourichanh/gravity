@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ORCHESTRATOR = REPO_ROOT / "scripts" / "ecosystem_install.py"
@@ -417,6 +418,63 @@ class TestEcosystemInstall(unittest.TestCase):
             self.assertIn("sync_shared.py --check", out_drift["error"])
             self.assertFalse(out_drift["shared_sync"]["ok"])
             self.assertEqual(_read_exec_log(drift_log), [])
+
+    def test_timeout_expired_handling_in_orchestrator_and_installer_core(self) -> None:
+        if str(REPO_ROOT / "scripts") not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        if str(REPO_ROOT / "shared") not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT / "shared"))
+        import ecosystem_install as ei  # noqa: E402
+        from gravity_shared import installer_core as ic  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repos_root = tmp_path / "repos"
+            _create_stub_repos(repos_root, repos=("gravity",))
+            (repos_root / "gravity" / "shared" / "gravity_shared").mkdir(parents=True)
+            (repos_root / "gravity" / "scripts").mkdir(parents=True)
+            (repos_root / "gravity" / "scripts" / "sync_shared.py").write_text("print('{}')\n", encoding="utf-8")
+
+            # Preflight TimeoutExpired returns clean failure
+            with mock.patch.object(ei, "run_subprocess_no_shell", side_effect=subprocess.TimeoutExpired(cmd=["sync"], timeout=30)) as m_pre:
+                pre_rep, pre_ok = ei._run_sync_shared_preflight(repos_root, ("gravity",))
+            self.assertFalse(pre_ok)
+            self.assertEqual(pre_rep["returncode"], 124)
+            self.assertEqual(m_pre.call_args.kwargs["timeout"], ei.PREFLIGHT_TIMEOUT_S)
+
+            # Registry post-step TimeoutExpired returns clean error dict
+            with mock.patch.object(ei, "run_subprocess_no_shell", side_effect=subprocess.TimeoutExpired(cmd=["init"], timeout=30)) as m_reg:
+                reg_rep, reg_ok = ei._run_registry_post_step(repos_root=repos_root, action="install", dry_run=False, effective_scope="global")
+            self.assertFalse(reg_ok)
+            self.assertEqual(reg_rep["returncode"], 124)
+            self.assertIn("timed out", reg_rep["stderr"])
+            self.assertEqual(m_reg.call_args.kwargs["timeout"], ei.REGISTRY_TIMEOUT_S)
+
+            # Orchestrator installer TimeoutExpired aborts fail-closed with exit 1 and rc 124
+            with (
+                mock.patch.object(ei, "_run_sync_shared_preflight", return_value=({"ok": True}, True)),
+                mock.patch.object(ei, "run_subprocess_no_shell", side_effect=subprocess.TimeoutExpired(cmd=["install"], timeout=120)) as m_inst,
+            ):
+                payload, code = ei.orchestrate(action="install", modules_csv="gravity", repos_root=repos_root)
+            self.assertEqual(code, 1)
+            self.assertFalse(payload["ok"])
+            self.assertEqual(payload["results"][0]["returncode"], 124)
+            self.assertEqual(m_inst.call_args.kwargs["timeout"], ei.INSTALLER_TIMEOUT_S)
+
+            # installer_core._run_subprocess / install_agy / uninstall_plugin handle TimeoutExpired cleanly
+            with mock.patch.object(ic.subprocess, "run", side_effect=subprocess.TimeoutExpired(cmd=["agy"], timeout=5, output=b"out", stderr=b"err")) as m_sub:
+                proc = ic._run_subprocess(["agy", "status"], timeout=5)
+            self.assertEqual(proc.returncode, 124)
+            self.assertIn("timed out", proc.stderr)
+            self.assertEqual(m_sub.call_args.kwargs["timeout"], 5)
+
+            spec = ic.InstallSpec(plugin_name="gravity", plugin_source=repos_root / "gravity" / "plugin")
+            with (
+                mock.patch("shutil.which", return_value="/usr/bin/agy"),
+                mock.patch.object(ic.subprocess, "run", side_effect=subprocess.TimeoutExpired(cmd=["agy"], timeout=120)),
+            ):
+                self.assertEqual(ic.install_agy(spec), 1)
+                self.assertEqual(ic.uninstall_plugin(spec, None, method="agy"), 1)
 
 
 if __name__ == "__main__":

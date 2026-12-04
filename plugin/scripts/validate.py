@@ -158,20 +158,28 @@ def _run_e2e_dry_run(root: Path, report: Report) -> None:
         env.pop("GRAVITY_CORE_HOME", None)
 
         check_home = tmp_path / "uninitialized-check"
-        p_check = subprocess.run(
-            [sys.executable, "-B", str(init_script), "--gravity-home", str(check_home), "--plugins-dir", str(plugins_dir), "--check", "--json"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=10, check=False,
-        )
+        try:
+            p_check = subprocess.run(
+                [sys.executable, "-B", str(init_script), "--gravity-home", str(check_home), "--plugins-dir", str(plugins_dir), "--check", "--json"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=10, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            report.error("Dry-run init_env.py --check expiré (timeout 10s).")
+            return
         if p_check.returncode != 0:
             report.error(f"Dry-run init_env.py --check échoué : {p_check.stderr or p_check.stdout}")
             return
         if check_home.exists():
             report.error("Dry-run init_env.py --check a créé un dossier alors qu'il doit rester lecture seule.")
 
-        p_init = subprocess.run(
-            [sys.executable, "-B", str(init_script), "--gravity-home", str(gravity_home), "--plugins-dir", str(plugins_dir), "--json"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=10, check=False,
-        )
+        try:
+            p_init = subprocess.run(
+                [sys.executable, "-B", str(init_script), "--gravity-home", str(gravity_home), "--plugins-dir", str(plugins_dir), "--json"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=10, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            report.error("Dry-run init_env.py expiré (timeout 10s).")
+            return
         if p_init.returncode != 0:
             report.error(f"Dry-run init_env.py échoué : {p_init.stderr or p_init.stdout}")
             return
@@ -211,11 +219,15 @@ def _run_mcp_dry_run(root: Path, report: Report) -> None:
             {"jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {"uri": MCP_APP_URI}},
             {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "open_gravity_dashboard", "arguments": {}}},
         ]
-        proc = subprocess.run(
-            [sys.executable, "-B", str(server_script)],
-            input="\n".join(json.dumps(r) for r in requests) + "\n",
-            capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(root), env=env, timeout=10, check=False,
-        )
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-B", str(server_script)],
+                input="\n".join(json.dumps(r) for r in requests) + "\n",
+                capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(root), env=env, timeout=10, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            report.error("Dry-run MCP expiré (timeout 10s).")
+            return
         if proc.returncode != 0:
             report.error(f"Dry-run MCP échoué (rc={proc.returncode}) : {proc.stderr or proc.stdout}")
             return
