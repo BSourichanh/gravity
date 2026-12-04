@@ -5,6 +5,11 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 
 ## [Unreleased]
 
+### Added
+- **[TASK-UI-06] Enregistrement du 5e module `gravity-ui` (`5/5`) (`SPEC-UI-01`, `AC-5`, `AC-6`) :**
+  - `scripts/sync_shared.py::DEFAULT_REPOS`, `scripts/ecosystem_install.py::TOPOLOGICAL_ORDER` (`TIERS[3]`) & `scripts/audit_ecosystem.py::DEFAULT_REPOS` (`VERIFY_PARALLEL_MAX_WORKERS = 5`) : ajout de `"gravity-ui"` aux 5 dépôts de l'écosystème (`gravity`, `gravity-workflow`, `gravity-metrics`, `gravity-architect`, `gravity-ui`).
+  - `tests/test_sync_shared.py`, `tests/test_ecosystem_install.py` & `tests/test_audit_ecosystem.py` : couverture des 5 dépôts incluant `gravity-ui` (`ui.mode = "mcp-app"`, ordre topologique `--tier 3`/`--modules`, `--verify-parallel` `5/5`).
+
 ### Changed
 - **[TASK-AUD-12] HTML Dashboard brut (`widget_html.py`) & contrats UI (`SPEC-AUD-02`, `AC-6`) :**
   - `plugin/mcp/widget_html.py` : suppression complète du minifieur CSS/JS maison (`_minify_css`, `_minify_js`, `_shorten_css_vars`, tables de tokens/identifiants et alias `_D`/`_O`/`_a`/`_fe`) ; `render_dashboard_html()` assemble directement `WIDGET_CSS` et `_JS_FRAGMENT_NAMES` bruts (`194 446` o `< 512 Ko`, `node --check` OK).

@@ -186,6 +186,8 @@ class TestAuditEcosystem(unittest.TestCase):
             _create_compliant_repo(root, "gravity-workflow", with_rules=False, with_mcp_config=True)
             _create_compliant_repo(root, "gravity-metrics", with_mcp_config=True)
             _create_compliant_repo(root, "gravity-architect", with_mcp_config=False)
+            _create_compliant_repo(root, "gravity-ui", with_mcp_config=True)
+            _write_lf(root / "gravity-ui" / "plugin" / "config" / "module.json", json.dumps(_make_module_contract("gravity-ui", ui_mode="mcp-app"), indent=2, ensure_ascii=False) + "\n")
             _write_lf(root / "gravity-architect" / "plugin" / "rules" / "AGENTS.md", "# Gravity Architect\n\n- Hot/Cold, `audits/code/` isolé d'`audits/agents/`.\n")
             (root / "gravity-bridge").mkdir()
             _write_lf(root / "gravity" / "plugin" / "mcp" / "ui" / "views_js.py", "JS = '''\n" + ("console.log(1);\n" * 1600) + "'''\n")
@@ -194,8 +196,8 @@ class TestAuditEcosystem(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
             payload = json.loads(proc.stdout)
             self.assertTrue(payload["ok"])
-            self.assertEqual(payload["summary"]["repo_count"], 4)
-            self.assertEqual(payload["summary"]["pass_count"], 4)
+            self.assertEqual(payload["summary"]["repo_count"], 5)
+            self.assertEqual(payload["summary"]["pass_count"], 5)
             self.assertNotIn("gravity-bridge", [r["repo"] for r in payload["repos"]])
             self.assertEqual(payload["summary"]["total_errors"], 0)
             self.assertEqual(payload["summary"]["total_warnings"], 0)
@@ -349,7 +351,7 @@ class TestAuditEcosystem(unittest.TestCase):
     def test_check_shared_sync_sha256_drift_and_legacy_studio_and_aud_05_09(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repos = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect")
+            repos = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect", "gravity-ui")
             for n in repos:
                 _create_compliant_repo(root, n, with_rules=(n != "gravity-workflow"))
             _seed_shared_sync(root, repos)
@@ -420,7 +422,7 @@ class TestAuditEcosystem(unittest.TestCase):
     def test_cross_repo_cumulative_rules_budget_contradictions_and_collisions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            names = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect")
+            names = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect", "gravity-ui")
             for n in names:
                 _create_compliant_repo(root, n)
                 _write_lf(root / n / "plugin" / "rules" / "AGENTS.md", "# R\n" + ("x" * 846))
@@ -452,7 +454,7 @@ class TestAuditEcosystem(unittest.TestCase):
     def test_verify_parallel_pass_and_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repos = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect")
+            repos = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect", "gravity-ui")
             for name in repos:
                 repo = _create_compliant_repo(root, name, with_rules=(name != "gravity-workflow"))
                 _write_lf(repo / "tests" / "test_ok.py", "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n")
@@ -465,11 +467,12 @@ class TestAuditEcosystem(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
             payload = json.loads(proc.stdout)
             self.assertTrue(payload["ok"])
-            self.assertEqual(payload["summary"]["checks_passed"], 12)
+            self.assertEqual(payload["max_workers"], 5)
+            self.assertEqual(payload["summary"]["checks_passed"], 15)
 
             p_con = _run_auditor(["--repos-root", str(root), "--verify-parallel", "--strict"], env_overrides=env_agy)
             self.assertEqual(p_con.returncode, 0)
-            self.assertIn("[PASS] 4/4 dépôts validés en parallèle", p_con.stdout)
+            self.assertIn("[PASS] 5/5 dépôts validés en parallèle", p_con.stdout)
 
             # Fail unittest -> fail-closed
             _write_lf(root / "gravity-metrics" / "tests" / "test_ok.py", "import unittest\nclass T(unittest.TestCase):\n    def test_fail(self):\n        self.fail('boom')\n")
@@ -582,7 +585,7 @@ class TestAuditEcosystem(unittest.TestCase):
     def test_verify_parallel_runs_check_installed_static_checks_and_safe_home_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repos = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect")
+            repos = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect", "gravity-ui")
             plugins_dir = root / "installed-plugins"
             for name in repos:
                 repo = _create_compliant_repo(root, name, with_rules=(name != "gravity-workflow"))
@@ -601,7 +604,7 @@ class TestAuditEcosystem(unittest.TestCase):
             out_ok = json.loads(p_ok.stdout)
             self.assertTrue(out_ok["ok"])
             self.assertTrue(out_ok["check_installed"])
-            self.assertEqual(out_ok["summary"]["checks_passed"], 12)
+            self.assertEqual(out_ok["summary"]["checks_passed"], 15)
             self.assertTrue(out_ok["repos"][0]["static_checks"]["installed_sync"]["ok"])
 
             # Installed plugin drift must fail even when --verify-parallel is active
@@ -636,7 +639,7 @@ class TestAuditEcosystem(unittest.TestCase):
     def test_os_walk_prunes_git_cr_detection_fence_state_and_sync_shared_parity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repos = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect")
+            repos = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect", "gravity-ui")
             for name in repos:
                 _create_compliant_repo(root, name, with_rules=(name != "gravity-workflow"))
             _seed_shared_sync(root, repos)

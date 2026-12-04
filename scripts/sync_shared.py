@@ -23,7 +23,7 @@ from gravity_shared.path_safety import ensure_safe_dir, is_symlink_or_junction  
 
 DEFAULT_SOURCE_DIR = SHARED_PARENT / "gravity_shared"
 DEFAULT_REPOS_ROOT = REPO_ROOT.parent
-DEFAULT_REPOS: tuple[str, ...] = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect")
+DEFAULT_REPOS: tuple[str, ...] = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect", "gravity-ui")
 MANIFEST_FILENAME = ".shared_manifest.json"
 SHARED_DIRNAME = "_shared"
 SOURCE_REPO_NAME = "gravity"

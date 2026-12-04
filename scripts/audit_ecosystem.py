@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only cross-repo drift detector and parallel verifier for the 4 active Gravity repositories (100% stdlib Python 3.10+)."""
+"""Read-only cross-repo drift detector and parallel verifier for the 5 active Gravity repositories (100% stdlib Python 3.10+)."""
 
 from __future__ import annotations
 
@@ -56,8 +56,8 @@ read_utf8_text = _ac.read_utf8_text
 REPO_ROOT = _SCRIPT_DIR.parent
 DEFAULT_REPOS_ROOT = REPO_ROOT.parent
 DEFAULT_PLUGINS_DIR = safe_home_dir() / ".gemini" / "config" / "plugins"
-DEFAULT_REPOS: tuple[str, ...] = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect")
-VERIFY_PARALLEL_MAX_WORKERS = 4
+DEFAULT_REPOS: tuple[str, ...] = ("gravity", "gravity-workflow", "gravity-metrics", "gravity-architect", "gravity-ui")
+VERIFY_PARALLEL_MAX_WORKERS = 5
 VERIFY_CMD_TIMEOUT_SECONDS = 300.0
 
 REQUIRED_INSTALL_FLAGS: tuple[str, ...] = (
@@ -742,7 +742,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--plugins-dir", type=Path, default=DEFAULT_PLUGINS_DIR, help="Dossier des plugins installés (défaut: ~/.gemini/config/plugins).")
     parser.add_argument("--json", action="store_true", help="Émet le rapport complet en JSON (CI-ready).")
     parser.add_argument("--strict", action="store_true", help="Échoue (exit 1) également en présence d'avertissements.")
-    parser.add_argument("--verify-parallel", action="store_true", help="Exécute en parallèle (max_workers=4) validate.py --strict, agy plugin validate ./plugin --strict et unittest discover.")
+    parser.add_argument("--verify-parallel", action="store_true", help=f"Exécute en parallèle (max_workers={VERIFY_PARALLEL_MAX_WORKERS}) validate.py --strict, agy plugin validate ./plugin --strict et unittest discover.")
     return parser
 
 

@@ -22,6 +22,7 @@ ALL_REPOS = (
     "gravity-workflow",
     "gravity-metrics",
     "gravity-architect",
+    "gravity-ui",
 )
 
 
@@ -37,6 +38,7 @@ def _isolated_env(fake_home: Path, gravity_home: Path, log_file: Path) -> dict[s
         "GRAVITY_WORKFLOW_HOME",
         "GRAVITY_METRICS_HOME",
         "GRAVITY_ARCHITECT_HOME",
+        "GRAVITY_UI_HOME",
     ):
         env.pop(var, None)
     return env
@@ -78,7 +80,7 @@ def _create_stub_repos(
             "if mode == 'init':\n"
             "    reg.parent.mkdir(parents=True, exist_ok=True)\n"
             "    reg.write_text(json.dumps({'ok': True, 'modules': []}) + '\\n', encoding='utf-8')\n"
-            "print(json.dumps({'ok': True, 'mode': mode, 'registry_path': str(reg), 'module_count': 4, 'valid_count': 4}))\n"
+            "print(json.dumps({'ok': True, 'mode': mode, 'registry_path': str(reg), 'module_count': 5, 'valid_count': 5}))\n"
         )
         (init_dir / "init_env.py").write_text(stub_init, encoding="utf-8", newline="\n")
 
@@ -196,7 +198,7 @@ class TestEcosystemInstall(unittest.TestCase):
                 [
                     "--update",
                     "--modules",
-                    "gravity-architect,gravity",
+                    "gravity-ui,gravity-architect,gravity",
                     "--repos-root",
                     str(repos_root),
                     "--scope",
@@ -214,7 +216,7 @@ class TestEcosystemInstall(unittest.TestCase):
             )
             self.assertEqual(p_upd.returncode, 0, msg=p_upd.stderr or p_upd.stdout)
             entries = _read_exec_log(upd_log)
-            self.assertEqual([e["repo"] for e in entries], ["gravity", "gravity-architect"])
+            self.assertEqual([e["repo"] for e in entries], ["gravity", "gravity-architect", "gravity-ui"])
             for entry in entries:
                 self.assertIn("--force", entry["args"])
                 self.assertIn("--dry-run", entry["args"])
@@ -241,8 +243,8 @@ class TestEcosystemInstall(unittest.TestCase):
             fake_home.mkdir()
             gravity_home = tmp_path / "gravity-home"
             repos_root = tmp_path / "repos"
-            # Only 3 of 4 repos present (missing gravity-architect)
-            _create_stub_repos(repos_root, repos=ALL_REPOS[:3])
+            # Only 4 of 5 repos present (missing gravity-ui)
+            _create_stub_repos(repos_root, repos=ALL_REPOS[:4])
 
             miss_log = tmp_path / "miss.log"
             p_miss = _run_orchestrator(
@@ -252,12 +254,12 @@ class TestEcosystemInstall(unittest.TestCase):
             self.assertNotEqual(p_miss.returncode, 0)
             out_miss = json.loads(p_miss.stdout)
             self.assertFalse(out_miss["ok"])
-            self.assertEqual(out_miss["missing"][0]["repo"], "gravity-architect")
+            self.assertEqual(out_miss["missing"][0]["repo"], "gravity-ui")
             self.assertEqual(_read_exec_log(miss_log), [])
             self.assertFalse((gravity_home / "core" / "modules.json").exists())
 
             # Missing install.py inside present repo directory
-            (repos_root / "gravity-architect").mkdir()
+            (repos_root / "gravity-ui").mkdir()
             p_no_inst = _run_orchestrator(
                 ["--check", "--repos-root", str(repos_root), "--json"],
                 _isolated_env(fake_home, gravity_home, miss_log),
@@ -387,7 +389,7 @@ class TestEcosystemInstall(unittest.TestCase):
             for name in ALL_REPOS:
                 (repos_root / name / "plugin").mkdir(parents=True, exist_ok=True)
 
-            # Project SSOT cleanly across all 4 repos
+            # Project SSOT cleanly across all 5 repos
             apply_proc = subprocess.run(
                 [sys.executable, "-B", str(sync_dst), "--apply", "--repos-root", str(repos_root), "--json"],
                 capture_output=True, text=True, check=False,

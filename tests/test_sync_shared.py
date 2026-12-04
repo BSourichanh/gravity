@@ -34,7 +34,7 @@ def _make_fake_repos(root: Path, *, with_ssot: bool = True) -> Path:
 
 
 class TestSyncShared(unittest.TestCase):
-    def test_apply_idempotent_and_check_passes_for_all_4_repos(self) -> None:
+    def test_apply_idempotent_and_check_passes_for_all_5_repos(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repos_root = Path(tmp)
             ssot = _make_fake_repos(repos_root)
@@ -42,6 +42,10 @@ class TestSyncShared(unittest.TestCase):
             rep1 = sync_shared.sync_shared_plugins(ssot, repos_root, apply=True)
             self.assertTrue(rep1["ok"])
             self.assertEqual(rep1["mode"], "apply")
+            self.assertEqual(
+                [r["repo"] for r in rep1["results"]],
+                ["gravity", "gravity-workflow", "gravity-metrics", "gravity-architect", "gravity-ui"],
+            )
             self.assertEqual(sorted(rep1["files"].keys()), ["__init__.py", "atomic_io.py"])
 
             first_snapshots: dict[str, bytes] = {}
@@ -152,16 +156,18 @@ class TestSyncShared(unittest.TestCase):
                 self.assertEqual([r["repo"] for r in payload["results"]], ["gravity"])
                 self.assertFalse((repos_root / "gravity-workflow" / "plugin" / "_shared").exists())
                 self.assertFalse((repos_root / "gravity-metrics" / "plugin" / ".shared_manifest.json").exists())
+                self.assertFalse((repos_root / "gravity-ui" / "plugin" / "_shared").exists())
 
-                # Check subset exits 1 on drift in gravity-metrics while gravity passes
+                # Check subset exits 1 on drift in gravity-metrics/gravity-ui while gravity passes
                 with mock.patch("sys.stdout", new_callable=lambda: __import__("io").StringIO()) as out2:
-                    rc2 = sync_shared.main(["--check", "--repos-root", str(repos_root), "--repos", "gravity,gravity-metrics", "--json"])
+                    rc2 = sync_shared.main(["--check", "--repos-root", str(repos_root), "--repos", "gravity,gravity-metrics,gravity-ui", "--json"])
                 self.assertEqual(rc2, 1)
                 payload2 = json.loads(out2.getvalue())
                 self.assertFalse(payload2["ok"])
-                self.assertEqual([r["repo"] for r in payload2["results"]], ["gravity", "gravity-metrics"])
+                self.assertEqual([r["repo"] for r in payload2["results"]], ["gravity", "gravity-metrics", "gravity-ui"])
                 self.assertTrue(payload2["results"][0]["ok"])
                 self.assertFalse(payload2["results"][1]["ok"])
+                self.assertFalse(payload2["results"][2]["ok"])
 
 
 if __name__ == "__main__":
