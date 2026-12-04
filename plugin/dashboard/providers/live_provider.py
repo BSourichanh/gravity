@@ -32,8 +32,8 @@ from dashboard.providers.live_progress import (
 from dashboard.providers.live_sessions import (
     LIVE_GRAVITY_RECENT_WINDOW_S, LIVE_RECENT_WINDOW_S, MAX_ROOT_SESSIONS,
     append_explicit_root as _append_explicit_root, count_hidden_window_children, discover_brain_sessions,
-    is_candidate_archived as _is_candidate_archived, is_gravity_session_prompt, max_item_epoch as _max_item_epoch,
-    synthetic_archive_root as _synthetic_archive_root,
+    is_candidate_archived as _is_candidate_archived, max_item_epoch as _max_item_epoch,
+    parse_gravity_user_input, reset_gravity_cmd_cache, synthetic_archive_root as _synthetic_archive_root,
 )
 from dashboard.providers.spi import invoke_dashboard_provider
 
@@ -65,30 +65,39 @@ def reset_live_cache() -> None:
             cache.clear()
         for k in _CACHE_STATS:
             _CACHE_STATS[k] = 0
+    reset_gravity_cmd_cache()
 
 
 def invalidate_spi_view_cache(mod_id: str = "") -> None:
     """Invalidate cached SPI view entries (all or filtered by module id)."""
     clean_mod = str(mod_id or "").strip()
     with _CACHE_LOCK:
-        if not clean_mod:
-            _SPI_VIEW_CACHE.clear()
-            return
-        for k in [k for k in _SPI_VIEW_CACHE if k and k[0] == clean_mod]:
+        for k in ([k for k in _SPI_VIEW_CACHE if k and k[0] == clean_mod] if clean_mod else list(_SPI_VIEW_CACHE)):
             _SPI_VIEW_CACHE.pop(k, None)
 
 
 def get_live_cache_stats() -> dict[str, int]:
     """Return a copy of incremental read counters."""
-    return dict(_CACHE_STATS)
+    with _CACHE_LOCK:
+        return dict(_CACHE_STATS)
 
 
-def _cache_put(cache: dict[Any, Any], key: Any, val: Any) -> None:
-    if key in cache:
+def _cache_get(cache: dict[Any, Any], key: Any) -> Any:
+    with _CACHE_LOCK:
+        if key not in cache:
+            return None
+        val = cache.pop(key)
+        cache[key] = val
+        return val
+
+
+def _cache_put(cache: dict[Any, Any], key: Any, val: Any) -> Any:
+    with _CACHE_LOCK:
         cache.pop(key, None)
-    while len(cache) >= MAX_CACHE_ENTRIES:
-        cache.pop(next(iter(cache)), None)
-    cache[key] = val
+        while len(cache) >= MAX_CACHE_ENTRIES:
+            cache.pop(next(iter(cache)), None)
+        cache[key] = val
+    return val
 
 
 def _normalize_repo_name(raw_path: str, root_parent: Optional[Path] = None) -> str:
@@ -130,18 +139,20 @@ def _read_json_cached(path: Path) -> Any:
     if (st := _stat_safe(path)) is None:
         return None
     key = str(path)
-    if (cached := _JSON_CACHE.get(key)) and cached["inode"] == st.st_ino and cached["size"] == st.st_size and cached["mtime_ns"] == st.st_mtime_ns:
-        _JSON_CACHE[key] = _JSON_CACHE.pop(key)
-        _CACHE_STATS["cache_hits"] += 1
-        return cached["data"]
+    with _CACHE_LOCK:
+        if (cached := _cache_get(_JSON_CACHE, key)) and cached["inode"] == st.st_ino and cached["size"] == st.st_size and cached["mtime_ns"] == st.st_mtime_ns:
+            _CACHE_STATS["cache_hits"] += 1
+            return cached["data"]
     data, _ = read_json_ro(path)
-    _CACHE_STATS["bytes_read"] += int(st.st_size); _CACHE_STATS["full_reads"] += 1
-    _cache_put(_JSON_CACHE, key, {"inode": st.st_ino, "size": st.st_size, "mtime_ns": st.st_mtime_ns, "data": data})
+    with _CACHE_LOCK:
+        _CACHE_STATS["bytes_read"] += int(st.st_size); _CACHE_STATS["full_reads"] += 1
+        _cache_put(_JSON_CACHE, key, {"inode": st.st_ino, "size": st.st_size, "mtime_ns": st.st_mtime_ns, "data": data})
     return data
 
 
 def _read_jsonl_incremental(path: Path, cache: dict[str, dict[str, Any]], make_state: Callable[[], Any], apply_line: Callable[[Any, dict[str, Any]], None]) -> Any:
-    return read_jsonl_incremental(path, cache, make_state, apply_line, max_cache_entries=MAX_CACHE_ENTRIES, stats=_CACHE_STATS)
+    with _CACHE_LOCK:
+        return read_jsonl_incremental(path, cache, make_state, apply_line, max_cache_entries=MAX_CACHE_ENTRIES, stats=_CACHE_STATS)
 
 
 def _new_transcript_acc() -> dict[str, Any]:
@@ -228,11 +239,9 @@ def _read_windowed_transcript(path: Path, agent_id: str, *, parent_cid: str, sta
     if start_step <= 0 and not started_at:
         return _read_jsonl_incremental(path, _TRANSCRIPT_CACHE, _new_transcript_acc, lambda a, o: _apply_transcript_obj(a, o, agent_id, parent_cid=parent_cid, is_root=True))
     cache_key = (str(path), start_step, started_at)
-    if (sub_cache := _WINDOW_TRANSCRIPT_CACHE.get(cache_key)) is None:
-        sub_cache = {}
-        _cache_put(_WINDOW_TRANSCRIPT_CACHE, cache_key, sub_cache)
-    else:
-        _WINDOW_TRANSCRIPT_CACHE[cache_key] = _WINDOW_TRANSCRIPT_CACHE.pop(cache_key)
+    with _CACHE_LOCK:
+        if (sub_cache := _cache_get(_WINDOW_TRANSCRIPT_CACHE, cache_key)) is None:
+            sub_cache = _cache_put(_WINDOW_TRANSCRIPT_CACHE, cache_key, {})
     win_dt = parse_iso_ts(started_at) if started_at else None
 
     def _apply_win(acc: dict[str, Any], obj: dict[str, Any]) -> None:
@@ -262,7 +271,8 @@ def _read_board_events(board_jsonl: Path, board_json: Path) -> list[dict[str, An
             events.append(_to_ev(obj))
             if len(events) > MAX_BOARD_EVENTS:
                 del events[:-MAX_BOARD_EVENTS]
-        return list(_read_jsonl_incremental(board_jsonl, _BOARD_CACHE, list, _append_board))
+        with _CACHE_LOCK:
+            return list(_read_jsonl_incremental(board_jsonl, _BOARD_CACHE, list, _append_board))
     data = _read_json_cached(board_json)
     raw = data.get("messages") if isinstance(data, dict) else (data if isinstance(data, list) else [])
     return [_to_ev(o) for o in (raw[-MAX_BOARD_EVENTS:] if isinstance(raw, list) else []) if isinstance(o, dict)]
@@ -319,26 +329,23 @@ def _collect_wf_children_from_file(path: Path, parent_cid: str, *, is_msg_json: 
     if (st := _stat_safe(path)) is None:
         return {}
     key, fp = str(path), (int(st.st_ino), int(st.st_size), int(st.st_mtime_ns))
-    if (cached := _WF_CHILD_CACHE.get(key)) and cached[:3] == fp:
-        _WF_CHILD_CACHE[key] = _WF_CHILD_CACHE.pop(key)
+    if (cached := _cache_get(_WF_CHILD_CACHE, key)) and cached[:3] == fp:
         return cached[3]
     try:
         raw = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return {}
     found = {ref["cid"]: ref for ref in parse_wf_agent_refs(raw, parent_cid=parent_cid)} if not (is_msg_json and "run_workflow" not in raw and "[agent:" not in raw) else {}
-    _cache_put(_WF_CHILD_CACHE, key, (*fp, found))
-    return found
+    return _cache_put(_WF_CHILD_CACHE, key, (*fp, found))[3]
 
 
 def _collect_wf_children_from_transcript(path: Path, parent_cid: str) -> frozenset[str]:
     if (st := _stat_safe(path)) is None:
         return frozenset()
     key, fp = f"tr::{path}", (int(st.st_ino), int(st.st_size), int(st.st_mtime_ns))
-    if (cached := _WF_CHILD_CACHE.get(key)) and cached[:3] == fp:
-        _WF_CHILD_CACHE[key] = _WF_CHILD_CACHE.pop(key)
+    if (cached := _cache_get(_WF_CHILD_CACHE, key)) and cached[:3] == fp:
         return cached[3]
-    is_inc = bool(cached and cached[0] == int(st.st_ino) and int(st.st_size) >= int(cached[4]))
+    is_inc = bool(cached and cached[0] == fp[0] and fp[1] >= int(cached[4]))
     offset, partial, found_set = (int(cached[4]), bytes(cached[5]), set(cached[3])) if (is_inc and cached) else (0, b"", set())
     try:
         with path.open("rb") as fh:
@@ -359,9 +366,7 @@ def _collect_wf_children_from_transcript(path: Path, parent_cid: str) -> frozens
                 except ValueError:
                     pass
         found_set.update(refs.keys())
-    frozen = frozenset(found_set)
-    _cache_put(_WF_CHILD_CACHE, key, (*fp, frozen, offset + len(chunk), new_partial))
-    return frozen
+    return _cache_put(_WF_CHILD_CACHE, key, (*fp, frozenset(found_set), offset + len(chunk), new_partial))[3]
 
 
 def _ingest_archived_item(out: dict[str, tuple[str, Optional[float]]], item: Any, fallback_ts: str = "") -> None:
@@ -409,7 +414,7 @@ def _read_first_transcript_ts(brain_root: Path, cid: str) -> str:
         return ""
     key, ino, sz = str(tpath), int(st.st_ino), int(st.st_size)
     with _CACHE_LOCK:
-        if (cached := _FIRST_TS_CACHE.get(key)) and cached[0] == ino and (cached[1] == sz or (cached[2] and sz >= cached[1])):
+        if (cached := _cache_get(_FIRST_TS_CACHE, key)) and cached[0] == ino and (cached[1] == sz or (cached[2] and sz >= cached[1])):
             return cached[2]
     ts = ""
     try:
@@ -421,9 +426,7 @@ def _read_first_transcript_ts(brain_root: Path, cid: str) -> str:
                     break
     except (OSError, ValueError):
         pass
-    with _CACHE_LOCK:
-        _cache_put(_FIRST_TS_CACHE, key, (ino, sz, ts))
-    return ts
+    return _cache_put(_FIRST_TS_CACHE, key, (ino, sz, ts))[2]
 
 
 def _dir_json_token(base_dir: Optional[Path], *, nested_subdir: str = "", extra_files: Sequence[str] = ()) -> Any:
@@ -469,13 +472,12 @@ def _has_gravity_cmd_cached(path: Path) -> bool:
     if (st := _stat_safe(path)) is None:
         return False
     key, ino, sz, mt = str(path), int(st.st_ino), int(st.st_size), int(st.st_mtime_ns)
-    if (cached := _GRAVITY_SESSION_CACHE.get(key)):
-        if (cached[0], cached[1], cached[2]) == (ino, sz, mt):
-            _GRAVITY_SESSION_CACHE[key] = _GRAVITY_SESSION_CACHE.pop(key)
-            return cached[3]
-        if cached[0] == ino and cached[3] and sz >= cached[1]:
-            _cache_put(_GRAVITY_SESSION_CACHE, key, (ino, sz, mt, True, cached[4], b""))
-            return True
+    with _CACHE_LOCK:
+        if (cached := _cache_get(_GRAVITY_SESSION_CACHE, key)):
+            if cached[:3] == (ino, sz, mt):
+                return cached[3]
+            if cached[0] == ino and cached[3] and sz >= cached[1]:
+                return _cache_put(_GRAVITY_SESSION_CACHE, key, (ino, sz, mt, True, cached[4], b""))[3]
     offset, partial = (cached[4], cached[5]) if (cached and cached[0] == ino and sz >= cached[4]) else (0, b"")
     try:
         with path.open("rb") as fh:
@@ -484,25 +486,10 @@ def _has_gravity_cmd_cached(path: Path) -> bool:
             chunk = fh.read()
     except OSError:
         return bool(cached and cached[3])
-    buf = partial + chunk
-    lines = buf.splitlines(keepends=True)
+    lines = (buf := partial + chunk).splitlines(keepends=True)
     new_partial = lines.pop() if lines and not lines[-1].endswith((b"\n", b"\r")) else b""
-    found = False
-    if b"gravity" in buf.lower():
-        for ln in lines:
-            if b"gravity" in ln.lower() and b"USER_INPUT" in ln:
-                line = ln.decode("utf-8", errors="replace").lstrip("\ufeff").strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(obj, dict) and obj.get("type") == "USER_INPUT" and is_gravity_session_prompt(obj.get("content")):
-                    found = True
-                    break
-    _cache_put(_GRAVITY_SESSION_CACHE, key, (ino, sz, mt, found, offset + len(chunk), b"" if found else new_partial))
-    return found
+    found = b"gravity" in buf.lower() and any(parse_gravity_user_input(ln) is not None for ln in lines)
+    return _cache_put(_GRAVITY_SESSION_CACHE, key, (ino, sz, mt, found, offset + len(chunk), b"" if found else new_partial))[3]
 
 
 def _discover_brain_sessions(

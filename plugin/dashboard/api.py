@@ -72,6 +72,7 @@ def get_metrics_state(
     since_signature: str = "",
     workspace: str = "",
     repo: str = "",
+    include_pending: bool = False,
     *,
     gravity_home: Optional[Path] = None,
     brain_dir: Optional[Path] = None,
@@ -88,7 +89,14 @@ def get_metrics_state(
         "metrics",
         view="metrics",
         since_signature=since_signature,
-        params={"project": project, "workspace": workspace, "repo": repo, "limit": limit, "q": q},
+        params={
+            "project": project,
+            "workspace": workspace,
+            "repo": repo,
+            "limit": limit,
+            "q": q,
+            "include_pending": bool(include_pending),
+        },
         ctx={"metrics_home": metrics_home, "brain_dir": brain_dir, "audits_dirs": audits_dirs},
         gravity_home=gravity_home,
         plugin_roots=eff_roots,
@@ -380,6 +388,8 @@ def build_initial_summary(
     *,
     view: str = "overview",
     project: str = "",
+    workspace: str = "",
+    repo: str = "",
     ws: str = "",
     atelier: str = "",
     module_id: str = "",
@@ -471,9 +481,11 @@ def build_initial_summary(
         else:
             parts.append("Workflow: idle")
 
-    if metrics is not None or req_view == "metrics" or project.strip() or "metrics" in tab_ids:
+    if metrics is not None or req_view == "metrics" or project.strip() or workspace.strip() or repo.strip() or "metrics" in tab_ids:
         met = metrics if metrics is not None else get_metrics_state(
             project=project,
+            workspace=workspace,
+            repo=repo,
             gravity_home=gravity_home,
             brain_dir=brain_dir,
             metrics_home=metrics_home,

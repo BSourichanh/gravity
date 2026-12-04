@@ -6,6 +6,11 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 ## [Unreleased]
 
 ### Added
+- **[TASK-AUD-10] Caches Live, `include_pending=False` SPI & Bootstrap MCP (`SPEC-AUD-02`, `AC-4`) :**
+  - `plugin/dashboard/providers/live_sessions.py` : cache LRU borné verrouillé (`_GRAVITY_CMD_AFTER_CACHE`, `reset_gravity_cmd_cache`, helper `parse_gravity_user_input`) dans `transcript_has_gravity_cmd_after` indexé par `(resolved_path, st_ino, st_size, st_mtime_ns, after_step, after_epoch)`.
+  - `plugin/dashboard/providers/live_provider.py` *(`< 800` L)* : protection thread-safe sous `_CACHE_LOCK` des 8 caches mutables et de `_CACHE_STATS` via `_cache_get`/`_cache_put` et réinitialisation couplée dans `reset_live_cache()`.
+  - `plugin/dashboard/api.py`, `plugin/mcp/server.py` & `plugin/mcp/tools_schema.py` : paramètre `include_pending: bool = False` propagé en SPI sur `get_metrics_state`, retrait de `"pending"` et `"compare"` de `VALID_METRICS_SUBS`, et support optionnel de `workspace`/`repo` sur `open_gravity_dashboard` (`initial_workspace`/`initial_repo` dans `structuredContent`).
+  - `tests/test_dashboard_providers.py` & `tests/test_mcp_server.py` : tests cache `transcript_has_gravity_cmd_after`, concurrence thread-safe des caches Live, propagation `include_pending` SPI et bootstrap `open_gravity_dashboard` avec `workspace`/`repo`.
 - **[TASK-AUD-09] Lecteur RO `_shared/metrics_captures.py` & durcissement scripts (`SPEC-AUD-02`, `AC-3`) :**
   - `shared/gravity_shared/metrics_captures.py` projeté vers `plugin/_shared/metrics_captures.py` + `plugin/.shared_manifest.json` : lecteur RO 100 % stdlib (`resolve_metrics_home_ro`, `read_active_captures_ro`, `is_cid_sealed_ro`, `is_cid_captured_or_sealed_ro`) ignorant `GRAVITY_METRICS_HOME`/`GRAVITY_HOME` quand `gemini_home` ou `metrics_home` est explicite, rejetant les symlinks/jonctions et bornant les lectures (`active_captures.json` et streaming borné sur `history.jsonl`).
   - `tests/test_audit_ecosystem.py`, `tests/test_validate.py` & `tests/test_ecosystem_install.py` : couverture lecteur `metrics_captures`, priorité `FAIL` sur `WARN` en `--verify-parallel` et gestion `subprocess.TimeoutExpired`.

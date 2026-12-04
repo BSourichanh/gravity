@@ -5,7 +5,11 @@ from __future__ import annotations
 from typing import Any, Sequence
 
 
-def build_tool_definitions(valid_views: Sequence[str], app_uri: str) -> list[dict[str, Any]]:
+def build_tool_definitions(
+    valid_views: Sequence[str],
+    app_uri: str,
+    valid_metrics_subs: Sequence[str] = ("overview", "sessions", "audits"),
+) -> list[dict[str, Any]]:
     """Build MCP tools/list definitions for `open_gravity_dashboard` and app-only tools."""
     return [
         {
@@ -30,6 +34,14 @@ def build_tool_definitions(valid_views: Sequence[str], app_uri: str) -> list[dic
                         "type": "string",
                         "description": "Filtre projet initial pour la vue Métriques.",
                     },
+                    "workspace": {
+                        "type": "string",
+                        "description": "Filtre workspace/atelier initial pour la vue Métriques (optionnel).",
+                    },
+                    "repo": {
+                        "type": "string",
+                        "description": "Filtre dépôt Git initial pour la vue Métriques (optionnel).",
+                    },
                     "ws": {
                         "type": "string",
                         "description": "Workspace initial pour la vue En direct / Workflow et repli Architect (ws_hint).",
@@ -44,7 +56,7 @@ def build_tool_definitions(valid_views: Sequence[str], app_uri: str) -> list[dic
                     },
                     "metrics_sub": {
                         "type": "string",
-                        "enum": ["overview", "sessions", "pending", "audits", "compare"],
+                        "enum": list(valid_metrics_subs),
                         "description": "Sous-vue initiale de l'onglet Métriques.",
                     },
                     "module_id": {

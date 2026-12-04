@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+import threading
 from typing import Any, Callable, Optional, Sequence
 
 from _shared.path_safety import is_symlink_or_junction
@@ -54,6 +56,33 @@ def is_gravity_session_prompt(raw: str) -> bool:
     return False
 
 
+_GRAVITY_CMD_AFTER_LOCK = threading.RLock()
+_GRAVITY_CMD_AFTER_CACHE: OrderedDict[tuple[Any, ...], bool] = OrderedDict()
+_MAX_GRAVITY_CMD_CACHE = 256
+
+
+def reset_gravity_cmd_cache() -> None:
+    """Clear the bounded LRU cache used by `transcript_has_gravity_cmd_after`."""
+    with _GRAVITY_CMD_AFTER_LOCK:
+        _GRAVITY_CMD_AFTER_CACHE.clear()
+
+
+def parse_gravity_user_input(raw_line: bytes) -> Optional[dict[str, Any]]:
+    """Return parsed dict if `raw_line` is a Gravity USER_INPUT transcript record, else None."""
+    if b"gravity" not in raw_line.lower() or b"USER_INPUT" not in raw_line:
+        return None
+    line = raw_line.decode("utf-8", errors="replace").lstrip("\ufeff").strip()
+    if not line:
+        return None
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        return None
+    if isinstance(obj, dict) and obj.get("type") == "USER_INPUT" and is_gravity_session_prompt(obj.get("content")):
+        return obj
+    return None
+
+
 def transcript_has_gravity_cmd_after(
     path: Path,
     *,
@@ -64,35 +93,47 @@ def transcript_has_gravity_cmd_after(
     if is_symlink_or_junction(path) or not path.is_file():
         return False
     try:
+        st = path.stat()
+    except OSError:
+        return False
+    try:
+        resolved_key = str(path.resolve())
+    except OSError:
+        resolved_key = str(path)
+    step_bound = after_step if (isinstance(after_step, int) and not isinstance(after_step, bool) and after_step >= 0) else None
+    epoch_bound = float(after_epoch) if (isinstance(after_epoch, (int, float)) and not isinstance(after_epoch, bool)) else None
+    cache_key = (resolved_key, int(st.st_ino), int(st.st_size), int(st.st_mtime_ns), step_bound, epoch_bound)
+    with _GRAVITY_CMD_AFTER_LOCK:
+        if cache_key in _GRAVITY_CMD_AFTER_CACHE:
+            _GRAVITY_CMD_AFTER_CACHE.move_to_end(cache_key)
+            return _GRAVITY_CMD_AFTER_CACHE[cache_key]
+    try:
         raw = path.read_bytes()
     except OSError:
         return False
-    if b"gravity" not in raw.lower():
-        return False
-    step_bound = after_step if (isinstance(after_step, int) and not isinstance(after_step, bool) and after_step >= 0) else None
-    epoch_bound = float(after_epoch) if (isinstance(after_epoch, (int, float)) and not isinstance(after_epoch, bool)) else None
-    for ln in raw.splitlines():
-        if b"gravity" not in ln.lower() or b"USER_INPUT" not in ln:
-            continue
-        line = ln.decode("utf-8", errors="replace").lstrip("\ufeff").strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if not (isinstance(obj, dict) and obj.get("type") == "USER_INPUT" and is_gravity_session_prompt(obj.get("content"))):
-            continue
-        if step_bound is None and epoch_bound is None:
-            return True
-        step_idx = obj.get("step_index")
-        if step_bound is not None and isinstance(step_idx, int) and not isinstance(step_idx, bool):
-            if step_idx > step_bound:
-                return True
-            continue
-        if epoch_bound is not None and (dt := parse_iso_ts(obj.get("created_at"))) is not None and dt.timestamp() > epoch_bound:
-            return True
-    return False
+    found = False
+    if b"gravity" in raw.lower():
+        for ln in raw.splitlines():
+            if (obj := parse_gravity_user_input(ln)) is None:
+                continue
+            if step_bound is None and epoch_bound is None:
+                found = True
+                break
+            step_idx = obj.get("step_index")
+            if step_bound is not None and isinstance(step_idx, int) and not isinstance(step_idx, bool):
+                if step_idx > step_bound:
+                    found = True
+                    break
+                continue
+            if epoch_bound is not None and (dt := parse_iso_ts(obj.get("created_at"))) is not None and dt.timestamp() > epoch_bound:
+                found = True
+                break
+    with _GRAVITY_CMD_AFTER_LOCK:
+        _GRAVITY_CMD_AFTER_CACHE[cache_key] = found
+        _GRAVITY_CMD_AFTER_CACHE.move_to_end(cache_key)
+        while len(_GRAVITY_CMD_AFTER_CACHE) > _MAX_GRAVITY_CMD_CACHE:
+            _GRAVITY_CMD_AFTER_CACHE.popitem(last=False)
+    return found
 
 
 def transcript_has_gravity_cmd(path: Path) -> bool:
@@ -447,5 +488,5 @@ __all__ = [
     "LIVE_GRAVITY_RECENT_WINDOW_S", "LIVE_RECENT_WINDOW_S", "MAX_ROOT_SESSIONS",
     "append_explicit_root", "count_hidden_window_children", "discover_brain_sessions",
     "is_archived_record_gravity", "is_candidate_archived", "is_gravity_session_prompt", "max_item_epoch",
-    "synthetic_archive_root", "transcript_has_gravity_cmd", "transcript_has_gravity_cmd_after",
+    "parse_gravity_user_input", "reset_gravity_cmd_cache", "synthetic_archive_root", "transcript_has_gravity_cmd", "transcript_has_gravity_cmd_after",
 ]

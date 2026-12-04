@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import importlib
 import json
 import os
@@ -1011,6 +1012,103 @@ class TestAuditColonCodeAndLiveSpiCache(unittest.TestCase):
         })
         self.assertEqual((sum_legacy["summary"]["duration_s"], sum_legacy["summary"]["active_s"], sum_legacy["summary"]["wall_clock_s"]), (180.0, 180.0, 180.0))
         self.assertEqual((sum_legacy["agents"][0]["duration_s"], sum_legacy["agents"][0]["lifespan_s"]), (180.0, 180.0))
+
+
+class TestTaskAud10LiveCachesAndIncludePending(unittest.TestCase):
+    def test_transcript_has_gravity_cmd_after_lru_cache_hit_and_invalidation(self) -> None:
+        from dashboard.providers import live_provider, live_sessions
+
+        live_provider.reset_live_cache()
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp) / "transcript.jsonl"
+            tpath.write_text(
+                json.dumps({"step_index": 2, "type": "USER_INPUT", "created_at": "2026-12-01T10:00:00Z", "content": "/gravity-workflow build"}) + "\n",
+                encoding="utf-8",
+            )
+            orig_read_bytes = Path.read_bytes
+            read_calls = 0
+
+            def _counting_read_bytes(self_path: Path) -> bytes:
+                nonlocal read_calls
+                read_calls += 1
+                return orig_read_bytes(self_path)
+
+            with mock.patch.object(Path, "read_bytes", autospec=True, side_effect=_counting_read_bytes):
+                self.assertTrue(live_sessions.transcript_has_gravity_cmd_after(tpath, after_step=1))
+                self.assertEqual(read_calls, 1)
+                self.assertTrue(live_sessions.transcript_has_gravity_cmd_after(tpath, after_step=1))
+                self.assertEqual(read_calls, 1)
+                self.assertFalse(live_sessions.transcript_has_gravity_cmd_after(tpath, after_step=2))
+                self.assertEqual(read_calls, 2)
+                self.assertFalse(live_sessions.transcript_has_gravity_cmd_after(tpath, after_step=2))
+                self.assertEqual(read_calls, 2)
+
+                with tpath.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"step_index": 4, "type": "USER_INPUT", "created_at": "2026-12-01T10:05:00Z", "content": "/gravity-workflow fix"}) + "\n")
+                self.assertTrue(live_sessions.transcript_has_gravity_cmd_after(tpath, after_step=2))
+                self.assertEqual(read_calls, 3)
+
+                live_provider.reset_live_cache()
+                self.assertTrue(live_sessions.transcript_has_gravity_cmd_after(tpath, after_step=2))
+                self.assertEqual(read_calls, 4)
+
+    def test_live_provider_caches_thread_safety(self) -> None:
+        from dashboard.providers import live_provider
+
+        live_provider.reset_live_cache()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _clean_env(), clear=True):
+            tmp_path = Path(tmp)
+            g_home = tmp_path / "gravity-home"
+            brain = tmp_path / "brain"
+            cid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            sg = brain / cid / ".system_generated"
+            (sg / "logs").mkdir(parents=True)
+            (sg / "swarm").mkdir(parents=True)
+            (sg / "tasks").mkdir(parents=True)
+            tpath = sg / "logs" / "transcript.jsonl"
+            tpath.write_text(
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T09:00:00Z", "content": "/gravity-workflow build"}) + "\n"
+                + json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T09:00:05Z", "input_tokens": 100, "output_tokens": 50}) + "\n",
+                encoding="utf-8",
+            )
+            members_p = sg / "swarm" / "members.json"
+            members_p.write_text(json.dumps({"title": "Swarm", "members": {"coordinator": {"conversation_id": cid}}}), encoding="utf-8")
+            board_p = sg / "swarm" / "board.jsonl"
+            board_p.write_text(json.dumps({"time": "2026-12-01T09:00:06Z", "agent": "coordinator", "kind": "post", "text": "ok"}) + "\n", encoding="utf-8")
+            task_log = sg / "tasks" / "task-01.log"
+            task_log.write_text("[agent:11111111-2222-3333-4444-555555555555]", encoding="utf-8")
+
+            def _fake_invoke(mod_id: str, *, view: str = "", **_: object) -> dict[str, object]:
+                if view == "live-meta":
+                    return {"ok": True, "active_captures": {}, "session_meta": {}, "recorded_by_cid": {}, "recent_archived": [], "signature": "lm-conc"}
+                return {"available": True, "signature": "wf-conc", "stage": "build", "progress": "1/1", "tasks": [], "events": []}
+
+            def _worker(idx: int) -> tuple[bool, int]:
+                live_provider._read_json_cached(members_p)
+                live_provider._collect_wf_children_from_file(task_log, cid, is_msg_json=False)
+                live_provider._collect_wf_children_from_transcript(tpath, cid)
+                has_cmd = live_provider._has_gravity_cmd_cached(tpath)
+                live_provider._read_first_transcript_ts(brain, cid)
+                live_provider._read_board_events(board_p, sg / "swarm" / "board.json")
+                live_provider._read_windowed_transcript(tpath, f"ag-{idx % 3}", parent_cid=cid, start_step=idx % 2)
+                st = api.get_live_session_state(gravity_home=g_home, brain_dir=brain, plugin_roots=[])
+                stats = live_provider.get_live_cache_stats()
+                return has_cmd and bool(st["available"]), int(stats["cache_hits"])
+
+            with mock.patch("dashboard.providers.live_provider.invoke_dashboard_provider", side_effect=_fake_invoke):
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    results = list(pool.map(_worker, range(32)))
+            self.assertEqual(len(results), 32)
+            self.assertTrue(all(ok for ok, _ in results))
+            self.assertGreater(live_provider.get_live_cache_stats()["cache_hits"], 0)
+
+    def test_get_metrics_state_forwards_include_pending_flag(self) -> None:
+        captured: list[dict[str, object]] = []
+        with mock.patch("dashboard.api.invoke_dashboard_provider", side_effect=lambda *a, **kw: captured.append(dict(kw["params"])) or {"available": True}):
+            api.get_metrics_state(project="gravity", workspace="gravity-workshop", repo="gravity")
+            api.get_metrics_state(project="gravity", include_pending=True)
+        self.assertFalse(captured[0]["include_pending"])
+        self.assertTrue(captured[1]["include_pending"])
 
 
 if __name__ == "__main__":

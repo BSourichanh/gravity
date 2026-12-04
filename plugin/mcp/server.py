@@ -35,7 +35,7 @@ _ATELIER_ALLOWED_SUBDIRS: tuple[str, ...] = ("specs", "tasks", "tracking", "audi
 _WIN_ABS_PATH_RE = re.compile(r"^[A-Za-z]:[/\\]")
 _MD_H1_RE = re.compile(r"^\s*#\s+(.+?)\s*$", re.MULTILINE)
 VALID_VIEWS = ("live", "metrics", "architect", "overview", "workflow")
-VALID_METRICS_SUBS = ("overview", "sessions", "pending", "audits", "compare")
+VALID_METRICS_SUBS = ("overview", "sessions", "audits")
 
 _BUDGET_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("live", ("recent_events", "agents", "sessions")),
@@ -188,13 +188,15 @@ def _enforce_trajectory_budget(result: dict[str, Any], initial_view: str) -> dic
 
 
 def _tool_definitions() -> list[dict[str, Any]]:
-    return build_tool_definitions(VALID_VIEWS, APP_URI)
+    return build_tool_definitions(VALID_VIEWS, APP_URI, VALID_METRICS_SUBS)
 
 
 def _handle_open_gravity_dashboard(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     raw_view = str(args.get("view") or "live").strip().lower()
     initial_view = "live" if raw_view == "workflow" else (raw_view if raw_view in VALID_VIEWS else "live")
     initial_project = str(args.get("project") or "").strip()
+    initial_workspace = str(args.get("workspace") or "").strip()
+    initial_repo = str(args.get("repo") or "").strip()
     initial_ws = str(args.get("ws") or "").strip()
     initial_atelier = str(args.get("atelier") or "").strip()
     initial_target = str(args.get("target") or "").strip()
@@ -221,9 +223,11 @@ def _handle_open_gravity_dashboard(args: dict[str, Any], ctx: dict[str, Any]) ->
             home_dir=ctx.get("home_dir"),
             plugin_roots=ctx.get("plugin_roots"),
         )
-    if initial_view == "metrics" or initial_project or initial_metrics_sub or "metrics" in tab_ids:
+    if initial_view == "metrics" or initial_project or initial_workspace or initial_repo or initial_metrics_sub or "metrics" in tab_ids:
         jobs["metrics"] = lambda: api.get_metrics_state(
             project=initial_project,
+            workspace=initial_workspace,
+            repo=initial_repo,
             gravity_home=ctx.get("gravity_home"),
             brain_dir=ctx.get("brain_dir"),
             metrics_home=ctx.get("metrics_home"),
@@ -265,7 +269,8 @@ def _handle_open_gravity_dashboard(args: dict[str, Any], ctx: dict[str, Any]) ->
     workflow = live.get("workflow") if isinstance(live, dict) and isinstance(live.get("workflow"), dict) else None
 
     summary = api.build_initial_summary(
-        view=initial_view, project=initial_project, ws=initial_ws, atelier=initial_atelier,
+        view=initial_view, project=initial_project, workspace=initial_workspace, repo=initial_repo,
+        ws=initial_ws, atelier=initial_atelier,
         module_id=initial_module_id, session_id=initial_target if initial_view == "live" else "",
         overview=overview, live=live, workflow=None, metrics=metrics, architect=architect,
         module_info=module_info, gravity_home=ctx.get("gravity_home"), plugin_roots=ctx.get("plugin_roots"),
@@ -285,6 +290,8 @@ def _handle_open_gravity_dashboard(args: dict[str, Any], ctx: dict[str, Any]) ->
     structured: dict[str, Any] = {
         "initial_view": initial_view,
         "initial_project": initial_project,
+        "initial_workspace": initial_workspace,
+        "initial_repo": initial_repo,
         "initial_ws": initial_ws,
         "initial_atelier": initial_atelier,
         "initial_target": initial_target,
@@ -340,6 +347,7 @@ def _handle_get_metrics_state(args: dict[str, Any], ctx: dict[str, Any]) -> dict
         since_signature=str(args.get("since_signature") or "").strip(),
         workspace=str(args.get("workspace") or "").strip(),
         repo=str(args.get("repo") or "").strip(),
+        include_pending=bool(args.get("include_pending", False)),
         gravity_home=ctx.get("gravity_home"),
         brain_dir=ctx.get("brain_dir"),
         metrics_home=ctx.get("metrics_home"),

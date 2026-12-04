@@ -250,6 +250,10 @@ class TestMcpServer(unittest.TestCase):
         self.assertIn("atelier", open_tool["inputSchema"]["properties"])
         self.assertIn("target", open_tool["inputSchema"]["properties"])
         self.assertIn("metrics_sub", open_tool["inputSchema"]["properties"])
+        self.assertIn("workspace", open_tool["inputSchema"]["properties"])
+        self.assertIn("repo", open_tool["inputSchema"]["properties"])
+        self.assertEqual(open_tool["inputSchema"]["properties"]["metrics_sub"]["enum"], ["overview", "sessions", "audits"])
+        self.assertEqual(mcp_server.VALID_METRICS_SUBS, ("overview", "sessions", "audits"))
         self.assertEqual(open_tool["_meta"]["ui"]["resourceUri"], mcp_server.APP_URI)
         self.assertEqual(open_tool["_meta"]["ui"]["visibility"], ["model", "app"])
         eps = open_tool["_meta"]["com.google.antigravity/ui"]["entrypoints"]
@@ -1165,8 +1169,36 @@ class TestMcpServer(unittest.TestCase):
             self.assertFalse(res["isError"])
             self.assertEqual(
                 m_spi.call_args.kwargs["params"],
-                {"project": "gravity", "workspace": "gravity-workshop", "repo": "gravity", "limit": 25, "q": "ux"},
+                {"project": "gravity", "workspace": "gravity-workshop", "repo": "gravity", "limit": 25, "q": "ux", "include_pending": False},
             )
+
+    def test_open_gravity_dashboard_propagates_workspace_and_repo(self) -> None:
+        ov_stub = {"tabs": [{"id": "live"}, {"id": "metrics"}, {"id": "architect"}, {"id": "overview"}], "modules": [], "doctor": {"status": "ok", "module_count": 0, "valid_count": 0}}
+        for bad_sub in ("pending", "compare"):
+            with (
+                mock.patch.object(mcp_server.api, "get_overview", return_value=ov_stub),
+                mock.patch.object(mcp_server.api, "get_live_session_state", return_value={"available": False, "sessions": [], "summary": {}}),
+                mock.patch.object(mcp_server.api, "get_metrics_state", return_value={"available": True, "kpis": {}, "pending_sessions": [], "audits": []}) as m_met,
+                mock.patch.object(mcp_server.api, "get_architect_state", return_value={"available": False, "projects": [], "specs": [], "tasks": [], "audits": []}),
+            ):
+                res = mcp_server.handle_jsonrpc_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 410,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "open_gravity_dashboard",
+                            "arguments": {"view": "metrics", "workspace": "gravity-workshop", "repo": "gravity", "metrics_sub": bad_sub},
+                        },
+                    }
+                )["result"]  # type: ignore[index]
+                self.assertFalse(res["isError"])
+                sc = res["structuredContent"]
+                self.assertEqual(sc["initial_workspace"], "gravity-workshop")
+                self.assertEqual(sc["initial_repo"], "gravity")
+                self.assertEqual(sc["initial_metrics_sub"], "")
+                self.assertEqual(m_met.call_args.kwargs["workspace"], "gravity-workshop")
+                self.assertEqual(m_met.call_args.kwargs["repo"], "gravity")
 
     def test_metrics_action_purge_workspace_validation_and_dispatch(self) -> None:
         with mock.patch.object(
