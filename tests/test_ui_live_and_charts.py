@@ -95,11 +95,17 @@ const document = {
 const state = {
   overview: { tabs: [] },
   metricsSub: "overview",
+  metricsWorkspace: "",
+  metricsRepo: "all",
   metricsProject: "",
   metricsQ: "",
-  metricsFilter: "recorded",
+  metricsAxis: "model",
   metricsSort: "date",
+  slideStack: [],
   metrics: {
+    workspaces: ["gravity-workshop"],
+    default_workspace: "gravity-workshop",
+    repos_by_workspace: { "gravity-workshop": ["gravity"] },
     projects: ["gravity"],
     kpis: { sessions_count: 14, useful_tokens: 57000, cache_read_tokens: 10000, thinking_est_tokens: 500, total_tokens: 67000 },
     by_workspace: [
@@ -450,73 +456,58 @@ renderLiveView(pausedBox, payload, { paused: true });
 const pausedTxt = collectText(pausedBox);
 assert(pausedTxt.includes("Mettre à jour") && pausedTxt.includes("Reprendre") && pausedTxt.includes("En pause"), "captured & paused labels");
 
-// Archived session slide-over must NOT show "Ignorer", active session MUST show "Ignorer"
+// Session slide-over: simple Supprimer, no Ignorer, no USD, Sauvegarder edit form, METRICS.md/Audit links with ← Retour
 state.sessionTarget = "s-35";
 state.sessionDetailSub = "summary";
+state.sessionEditOpen = true;
+state.sessionDetail.report_md_uri = "file:///tmp/session-report.md";
+state.metrics.metrics_md_uri = "file:///tmp/METRICS.md";
+state.metrics.audit_links_by_session = { "cid-root": [{ audit_id: "aud-linked.md", title: "Audit Lié" }] };
 const archDetBox = makeNode("div");
 renderMetricsUnifiedView(archDetBox);
-const archBtns = findAll(archDetBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-cli-action"] === "ignore");
-assert(archBtns.length === 0, "archived session slide-over hides Ignorer button");
+const archDetTxt = collectText(archDetBox);
+["Ignorer", "À enregistrer", "Enregistrer", "Tout enregistrer", "Ignorées", "Réactiver", "Atelier", "Code", "$"].forEach((forb) => {
+  assert(!archDetTxt.includes(forb), "Historique & Slide-Over exclude forbidden token: " + forb);
+});
+assert(archDetTxt.includes("Sauvegarder") && archDetTxt.includes("Supprimer") && archDetTxt.includes("METRICS.md") && archDetTxt.includes("Audit Lié"), "Slide-Over renders Sauvegarder, Supprimer, METRICS.md and linked audit");
+assert(findAll(archDetBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-cli-action"] === "ignore").length === 0, "slide-over hides Ignorer button");
+assert(findAll(archDetBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "open-file" && n.attrs["data-push"] === "1").length === 2, "Slide-Over METRICS.md and Ouvrir .md both set data-push=1");
+assert(findAll(archDetBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "read-audit" && n.attrs["data-push"] === "1").length === 1, "Slide-Over linked audit sets data-push=1");
+delete state.sessionDetail.report_md_uri;
 
-state.metrics.records[0].status = "active";
-state.sessionDetail.record = state.metrics.records[0];
-const activeDetBox = makeNode("div");
-renderMetricsUnifiedView(activeDetBox);
-const activeBtns = findAll(activeDetBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-cli-action"] === "ignore");
-assert(activeBtns.length === 1, "active session slide-over keeps Ignorer button");
+state.slideStack = [{ _metricsKind: "session", title: "S1" }, { _metricsKind: "audit", title: "Audit Lié" }];
+const stackBackBox = makeNode("div");
+renderMetricsUnifiedView(stackBackBox);
+assert(findAll(stackBackBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "slideover-back" && collectText(n).includes("← Retour")).length === 1, "Slide-Over header renders ← Retour when slideStack.length > 1");
+state.slideStack = [];
+state.sessionEditOpen = false;
 state.sessionTarget = "";
 state.sessionDetail = null;
+delete state.metrics.metrics_md_uri;
+delete state.metrics.audit_links_by_session;
 
-// Pending & ignored cards: Transcript absent badge, disabled Enregistrer, Supprimer + inline confirm
-state.metricsSub = "sessions";
-state.metricsFilter = "all";
-state.sessionDeleteConfirm = false;
-state.pendingDeleteTarget = "";
-state.metrics.pending_sessions = [
-  { conversation_id: "cid-orphan", label: "Orpheline", project: "gravity", brain_exists: false, orphan: true, active_capture: true, updated_at: "2026-11-27T09:00:00Z" },
-  { conversation_id: "cid-real", label: "Valide", project: "gravity", brain_exists: true, orphan: false, active_capture: false, updated_at: "2026-11-27T09:10:00Z" }
-];
-state.metrics.ignored_sessions = [
-  { conversation_id: "cid-ign", label: "Ignorée Orpheline", project: "gravity", brain_exists: false, orphan: true, ignored_at: "2026-11-27T08:00:00Z" }
-];
-const pendBox = makeNode("div");
-renderMetricsUnifiedView(pendBox);
-const pendTxt = collectText(pendBox);
-assert(pendTxt.includes("Transcript absent"), "orphan pending/ignored cards render Transcript absent badge");
-const orphanRecBtns = findAll(pendBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-cli-action"] === "record" && n.attrs["data-cid"] === "cid-orphan");
-assert(orphanRecBtns.length === 1 && orphanRecBtns[0].disabled === true, "orphan pending card disables Enregistrer");
-const validRecBtns = findAll(pendBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-cli-action"] === "record" && n.attrs["data-cid"] === "cid-real");
-assert(validRecBtns.length === 1 && validRecBtns[0].disabled === false, "valid pending card keeps Enregistrer enabled");
-const delAskBtns = findAll(pendBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "ask-remove-session");
-assert(delAskBtns.length === 2, "Supprimer shown on orphan/active_capture and ignored cards only");
-
-state.sessionDeleteConfirm = true;
-state.pendingDeleteTarget = "cid-orphan";
-const confirmBox = makeNode("div");
-renderMetricsUnifiedView(confirmBox);
-const confirmPanels = findAll(confirmBox, (n) => n.className && n.className.split(" ").includes("inline-confirm"));
-assert(confirmPanels.length === 1 && collectText(confirmPanels[0]).includes("Confirmer suppression"), "inline confirm rendered on pending card");
-const confirmRemoveBtn = findAll(confirmPanels[0], (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-cli-action"] === "remove" && n.attrs["data-target"] === "cid-orphan");
-assert(confirmRemoveBtn.length === 1, "inline confirm button targets cid-orphan remove");
-
-// 4-axis analytics & Audit Comparator A vs B (linked_metrics, primary_models, by_category)
+// 3-axis token analytics (Par Modèle, Par Mode, Par Dépôt) & Audit Comparator A vs B (linked_metrics, primary_models, by_category)
 state.metricsSub = "overview";
-state.metricsAxis = "agent";
+state.metricsWorkspace = "gravity-workshop";
+state.metricsRepo = "all";
+state.metricsAxis = "model";
 state.auditCompareA = "aud-1.md";
 state.auditCompareB = "aud-2.md";
+state.metrics.workspaces = ["gravity-workshop", "saas-billing-app"];
+state.metrics.default_workspace = "gravity-workshop";
+state.metrics.repos_by_workspace = { "gravity-workshop": ["gravity", "gravity-metrics"], "saas-billing-app": ["billing-api"] };
 state.metrics.kpis = {
   sessions_count: 6, archived_count: 6, active_count: 0, total_tokens: 900000, useful_tokens: 150000,
   avg_tokens_per_session: 150000, avg_useful_tokens_per_session: 25000, avg_cache_hit_rate_pct: 83.3, total_llm_calls: 42
 };
 state.metrics.analytics = {
-  by_agent_type: { build: { label: "Construction", count: 8, total_tokens: 480000, avg_tokens: 60000, avg_useful_tokens: 10000, cache_hit_rate_pct: 84.0, share_pct: 53.3 } },
-  by_phase: { production: { label: "Production", count: 6, total_tokens: 600000, avg_tokens: 100000, avg_useful_tokens: 16000, cache_hit_rate_pct: 85.0, share_pct: 66.7 } },
-  by_session_mode: { swarm: { label: "swarm", count: 4, total_tokens: 640000, avg_tokens: 160000, avg_useful_tokens: 24000, cache_hit_rate_pct: 86.0, share_pct: 71.1 } },
+  by_session_mode: { Continu: { label: "Continu", count: 4, total_tokens: 640000, avg_tokens: 160000, avg_useful_tokens: 24000, cache_hit_rate_pct: 86.0, share_pct: 71.1 } },
   by_model: { "gemini-4-flash": { label: "gemini-4-flash", count: 5, total_tokens: 550000, avg_tokens: 110000, avg_useful_tokens: 18000, cache_hit_rate_pct: 87.2, share_pct: 61.1 } }
 };
+state.metrics.by_project = [{ project: "gravity", sessions: 6, total_tokens: 900000, useful_tokens: 150000, cache_hit_rate_pct: 83.3, share_pct: 100 }];
 state.metrics.audits = [
   {
-    audit_id: "aud-1.md", rel_path: "aud-1.md", title: "Audit Ref", date: "2026-11-20", verdict: "PASS", verdict_tone: "ok", workspace: "gravity", size_bytes: 1200,
+    audit_id: "aud-1.md", rel_path: "aud-1.md", title: "Audit Ref", date: "2026-11-20", verdict: "PASS", verdict_tone: "ok", workspace: "gravity-workshop", size_bytes: 1200,
     linked_metrics: {
       sessions_count: 3, avg_tokens_per_session: 200000, avg_useful_tokens_per_session: 30000, avg_cache_hit_rate_pct: 82.0,
       primary_models: [{ model: "gemini-4-pro", share_pct: 80 }],
@@ -524,7 +515,7 @@ state.metrics.audits = [
     }
   },
   {
-    audit_id: "aud-2.md", rel_path: "aud-2.md", title: "Audit Target", date: "2026-11-27", verdict: "PASS", verdict_tone: "ok", workspace: "gravity", size_bytes: 1400,
+    audit_id: "aud-2.md", rel_path: "aud-2.md", title: "Audit Target", date: "2026-11-27", verdict: "PASS", verdict_tone: "ok", workspace: "gravity-workshop", size_bytes: 1400,
     linked_metrics: {
       sessions_count: 3, avg_tokens_per_session: 140000, avg_useful_tokens_per_session: 21000, avg_cache_hit_rate_pct: 88.0,
       primary_models: [{ model: "gemini-4-flash", share_pct: 75 }],
@@ -532,20 +523,21 @@ state.metrics.audits = [
     }
   }
 ];
-[["agent", "Construction"], ["phase", "Production"], ["mode", "swarm"], ["model", "G4 flash"]].forEach(([ax, expected]) => {
+[["model", "G4 flash"], ["mode", "Continu"], ["repo", "gravity"]].forEach(([ax, expected]) => {
   state.metricsAxis = ax;
   const axBox = makeNode("div");
   renderMetricsUnifiedView(axBox);
   const axTxt = collectText(axBox);
+  assert(axTxt.includes("Par Modèle") && axTxt.includes("Par Mode") && axTxt.includes("Par Dépôt"), "Synthèse renders Par Modèle / Par Mode / Par Dépôt");
   assert(axTxt.includes(expected), "axis " + ax + " renders " + expected);
   assert(!axTxt.includes("Comparateur d'Audits A vs B"), "Synthèse subtab excludes Audits comparator");
 });
 assert(findAll(makeNode("div"), () => false).length === 0, "sanity");
 const ovMetBox = makeNode("div");
 state.metrics.records = [
-  { conversation_id: "r1", total_tokens: 10000, llm_calls: 1, cache_hit_rate_pct: 50 },
-  { conversation_id: "r2", total_tokens: 50000, llm_calls: 20, cache_hit_rate_pct: 60 },
-  { conversation_id: "r3", total_tokens: 20000, llm_calls: 5, cache_hit_rate_pct: 70 }
+  { conversation_id: "r1", workspace: "gravity-workshop", project: "gravity", primary_model: "gemini-4-flash", session_mode: "continuous", total_tokens: 10000, input_tokens: 2000, output_tokens: 1000, llm_calls: 1, cache_hit_rate_pct: 50 },
+  { conversation_id: "r2", workspace: "gravity-workshop", project: "gravity", primary_model: "claude-sonnet-4-6", session_mode: "cycle", total_tokens: 50000, input_tokens: 10000, output_tokens: 5000, llm_calls: 20, cache_hit_rate_pct: 60 },
+  { conversation_id: "r3", workspace: "gravity-workshop", project: "gravity-metrics", primary_model: "gemini-4-flash", session_mode: "cycle", total_tokens: 20000, input_tokens: 4000, output_tokens: 2000, llm_calls: 5, cache_hit_rate_pct: 70 }
 ];
 renderMetricsUnifiedView(ovMetBox);
 const ovSubBar = findAll(ovMetBox, (n) => n.className === "subtabs")[0];
@@ -556,6 +548,27 @@ assert(!ovMetTxt.includes("Moy. utiles / session"), "Synthèse drops duplicate M
 assert(ovMetTxt.includes("Efficacité Token") && ovMetTxt.includes("Tok/mut.") && ovMetTxt.includes("Cache Hit moyen") && ovMetTxt.includes("Autocompacts") && !ovMetTxt.includes("$"), "Synthèse renders 100% Token Efficiency KPIs with 0 USD");
 const ovSparks = findAll(ovMetBox, (n) => n.tagName === "POLYLINE");
 assert(ovSparks.length >= 2, "Synthèse renders sparklines");
+
+// Dynamic Synthèse recalculation in tokens when filtering by repo + Par Dépôt uses by_project when !isNarrowed + mode mapping
+state.metrics.by_project = [{ project: "by-proj-server", sessions: 3, total_tokens: 80000, useful_tokens: 16000, cache_hit_rate_pct: 70, share_pct: 100 }];
+state.metricsRepo = "all";
+state.metricsAxis = "repo";
+const bpNonEmptyBox = makeNode("div");
+renderMetricsUnifiedView(bpNonEmptyBox);
+assert(collectText(bpNonEmptyBox).includes("by-proj-server"), "Par Dépôt uses met.by_project when !isNarrowed even with non-empty records");
+const modeMap = _fallbackAnalyticsAxis([
+  { session_mode: "continuous", execution_mode: "swarm", total_tokens: 10000, input_tokens: 2000, output_tokens: 1000 },
+  { session_mode: "cycle", execution_mode: "single", total_tokens: 20000, input_tokens: 4000, output_tokens: 2000 }
+], "mode");
+assert(Boolean(modeMap["Continu · swarm"]) && Boolean(modeMap["Cycle 4 phases · single"]), "_fallbackAnalyticsAxis mode maps session_mode + execution_mode");
+
+state.metricsRepo = "gravity-metrics";
+state.metricsAxis = "repo";
+const dynSynBox = makeNode("div");
+renderMetricsUnifiedView(dynSynBox);
+const dynSynTxt = collectText(dynSynBox);
+assert(dynSynTxt.includes("1 sess.") && dynSynTxt.includes("20 k") && !dynSynTxt.includes("50 k"), "Synthèse dynamically recalculates KPIs & breakdown in tokens for selected repo");
+state.metricsRepo = "all";
 
 state.metricsSub = "audits";
 state.auditCompareOpen = false;
@@ -621,20 +634,23 @@ const modPaneTxt = collectText(modPane);
 assert(modPaneTxt.includes("panel (mod-notab)") && !modPaneTxt.includes('{"mode"'), "info.ui formatted readably");
 state.slideOver = null;
 
-// Metrics: real by_project.useful_tokens (no llm_calls * 1000), KPI #2 sparkline llm_calls, sticky inspector before tree, A/B colors, reset filters, Toutes(total_matching), aria-labels
-state.metricsProject = "gravity";
-state.metricsQ = "abc";
+// Metrics: 3-tier hierarchy (Workspace -> Sessions|Synthèse|Audits -> Dépôt), real by_project.useful_tokens, non-sticky inspector, A/B chips, reset filters, aria-labels
+state.metricsWorkspace = "gravity-workshop";
+state.metricsRepo = "gravity";
+state.metricsQ = "Sess";
 state.metricsSort = "errors";
-state.metricsFilter = "recorded";
 state.metricsSub = "overview";
 state.metrics = {
+  workspaces: ["gravity-workshop", "saas-billing-app"],
+  default_workspace: "gravity-workshop",
+  repos_by_workspace: { "gravity-workshop": ["gravity", "gravity-metrics"], "saas-billing-app": ["billing-api"] },
   projects: ["gravity"],
   kpis: { sessions_count: 2, total_tokens: 13000, useful_tokens: 4200, total_llm_calls: 10 },
   by_workspace: [],
   by_project: [{ project: "gravity", llm_calls: 9, useful_tokens: 4200, sessions: 2 }],
   records: [
-    { conversation_id: "c1", label: "Sess A", total_tokens: 5000, input_tokens: 1500, output_tokens: 500, llm_calls: 3, cache_hit_rate_pct: 50, error_steps: 2, wall_clock_s: 100 },
-    { conversation_id: "c2", label: "Sess B", total_tokens: 8000, input_tokens: 2000, output_tokens: 200, llm_calls: 7, cache_hit_rate_pct: 75, error_steps: 0, wall_clock_s: 50 }
+    { conversation_id: "c1", workspace: "gravity-workshop", project: "gravity", label: "Sess A", total_tokens: 5000, input_tokens: 1500, output_tokens: 500, llm_calls: 3, cache_hit_rate_pct: 50, error_steps: 2, wall_clock_s: 100 },
+    { conversation_id: "c2", workspace: "gravity-workshop", project: "gravity", label: "Sess B", total_tokens: 8000, input_tokens: 2000, output_tokens: 200, llm_calls: 7, cache_hit_rate_pct: 75, error_steps: 0, wall_clock_s: 50 }
   ],
   total_matching: 42,
   pending_sessions: [],
@@ -645,6 +661,16 @@ const bpBox = makeNode("div");
 renderMetricsUnifiedView(bpBox);
 const bpTxt = collectText(bpBox);
 assert(bpTxt.includes("4 k") && !bpTxt.includes("9 k"), "by_project fallback uses real useful_tokens without llm_calls*1000 synthesis");
+// Verify 3-tier DOM order: Workspace -> Subtabs -> Dépôt (present on Synthèse too)
+const t3Children = Array.from(findAll(bpBox, (n) => n.id === "g-metrics-content")[0].children);
+const t1Idx = t3Children.findIndex((n) => n.attrs && n.attrs["data-ux-id"] === "historique.scope");
+const t2Idx = t3Children.findIndex((n) => n.attrs && n.attrs["data-ux-id"] === "historique.tabs");
+const t3Idx = t3Children.findIndex((n) => n.attrs && n.attrs["data-ux-id"] === "historique.filters");
+assert(t1Idx === 0 && t2Idx === 1 && t3Idx === 2, "Historique renders strict 3-tier hierarchy Workspace -> Tabs -> Dépôt");
+const wsOpts = findAll(t3Children[t1Idx], (n) => n.tagName === "OPTION");
+assert(wsOpts.length === 2 && wsOpts.map((o) => o.value).join(",") === "gravity-workshop,saas-billing-app" && !collectText(t3Children[t1Idx]).includes("Tous les workspaces") && !wsOpts.some((o) => o.value === "gravity-metrics"), "Workspace selector lists workspaces only without Tous les workspaces or repos");
+const repoOpts = findAll(t3Children[t3Idx], (n) => n.tagName === "OPTION");
+assert(repoOpts[0].value === "all" && collectText(repoOpts[0]) === "Tous les dépôts" && repoOpts.map((o) => o.value).join(",") === "all,gravity,gravity-metrics", "Dépôt selector defaults to Tous les dépôts followed by workspace repos");
 
 state.metricsSub = "sessions";
 state.compareOpen = true;
@@ -658,13 +684,13 @@ state.sessionDetail = {
 const sessBox = makeNode("div");
 renderMetricsUnifiedView(sessBox);
 const sessTxt = collectText(sessBox);
-assert(sessTxt.includes("Toutes (42)"), "Toutes tab uses total_matching");
-assert(sessTxt.includes("Réinitialiser les filtres"), "reset filters button rendered");
+assert(sessTxt.includes("Sessions (42)") && !sessTxt.includes("À enregistrer") && !sessTxt.includes("Ignorées"), "Sessions tab uses total_matching without pending/ignored sub-filters");
+assert(sessTxt.includes("Réinitialiser"), "reset filters button rendered");
 const qMetricsInp = findAll(sessBox, (n) => n.id === "g-metrics-q")[0];
 assert(qMetricsInp && Boolean(qMetricsInp.getAttribute("aria-label")), "g-metrics-q has aria-label");
 const editLblInp = findAll(sessBox, (n) => n.id === "g-edit-label")[0];
 assert(editLblInp && editLblInp.getAttribute("aria-label") === "Label", "session edit field has aria-label");
-assert(findAll(sessBox, (n) => n.className && n.className.includes("badge ok")).length >= 1 && findAll(sessBox, (n) => n.className && n.className.includes("badge warn")).length >= 1, "A/B comparator colors positive/negative deltas");
+assert(findAll(sessBox, (n) => n.className && n.className.includes("g-chip ok")).length >= 1 && findAll(sessBox, (n) => n.className && n.className.includes("g-chip warn")).length >= 1, "A/B comparator uses .g-chip ok/warn for positive/negative deltas");
 const drawer = findAll(sessBox, (n) => n.className === "slide-over")[0];
 const inspIdx = Array.from(drawer.children).findIndex((c) => c.id === "g-session-inspector");
 const treeIdx = Array.from(drawer.children).findIndex((c) => c.className && c.className.includes("tree-wrap"));
@@ -674,7 +700,7 @@ assert(findAll(sessBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["dat
 const rstBtn = findAll(sessBox, (n) => n.id === "g-metrics-reset")[0];
 assert(rstBtn.className.includes("btn-primary"), "reset button highlighted when filters active");
 rstBtn.listeners.click[0]();
-assert(state.metricsProject === "" && state.metricsQ === "" && state.metricsFilter === "recorded" && state.metricsSort === "date" && !rstBtn.className.includes("btn-primary"), "reset filters clears metrics filters and btn-primary");
+assert(state.metricsRepo === "all" && state.metricsProject === "" && state.metricsQ === "" && state.metricsSort === "date", "reset filters clears metricsRepo=all, metricsQ, metricsSort");
 state.sessionTarget = "";
 state.sessionDetail = null;
 state.sessionEditOpen = false;
@@ -682,9 +708,8 @@ state.compareOpen = false;
 const noCmpBox = makeNode("div");
 renderMetricsUnifiedView(noCmpBox);
 assert(findAll(noCmpBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "pin-compare").length === 0, "A/B buttons hidden outside Comparer mode");
-const purgeFooter = findAll(noCmpBox, (n) => n.tagName === "FOOTER")[0];
-assert(purgeFooter && findAll(purgeFooter, (n) => n.attrs && n.attrs["data-action"] === "open-metrics-purge").length === 1, "Vider les données isolated in footer outside filter bar");
-assert(findAll(noCmpBox, (n) => n.id === "g-metrics-project").length === 1 && findAll(purgeFooter, (n) => n.id === "g-metrics-project").length === 0, "filter bar separate from purge footer");
+assert(findAll(noCmpBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "toggle-metrics-menu").length === 1, "Maintenance menu button rendered in Étage 1");
+assert(findAll(noCmpBox, (n) => n.id === "g-metrics-project").length === 1, "Dépôt selector rendered in Étage 3");
 
 // Architect: single <option selected>, ECOSYSTEM.md budget gauge, wave progress bar, quick filter #g-arch-q
 state.selectedAtelier = "/a2";
@@ -719,10 +744,14 @@ assert(findAll(archFltBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["
 state.architectSub = "projects";
 state.architectQ = "";
 state.architect.discovery_source = "architect_registry";
+state.architect.atelier_root = "/tmp/my-atelier-dir";
+state.architect.ateliers = [{ workspace_path: "/tmp/my-atelier-dir", workspace_name: "Nom Affichage Différent" }];
 state.architect.projects = [{ id: "gravity", name: "Gravity", path: "../gravity", role: "core", main_branch: "main", default_dev_branch: "dev", release_main: "0.3.0", installed_version: "0.3.0", wip_status: "clean", specs_count: 1, tasks_count: 2, audits_count: 1, card_bytes: 1200, card_uri: "file:///tmp/gravity.md" }];
 state.architect.specs = [{ filename: "s.md", title: "Spec UI", target_project: "gravity", status: "validated", status_code: "validated", date: "2026-11-26", size_bytes: 900, uri: "file:///tmp/s.md" }];
 const archProjBox = makeNode("div");
 renderArchitectView(archProjBox);
+const voirBtn = findAll(archProjBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "nav-history")[0];
+assert(voirBtn && voirBtn.attrs["data-workspace"] === "my-atelier-dir" && voirBtn.attrs["data-repo"] === "gravity", "_wsFromArch prefers atelier_root basename over workspace_name for Voir sessions");
 const projCard = findAll(archProjBox, (n) => n.className && n.className.includes("agent-card"))[0];
 const projSurfaceTxt = collectText({ children: Array.from(projCard.children).filter((c) => c.tagName !== "DETAILS") });
 assert(!/main:|dev:|rel:|inst:|WIP:/.test(projSurfaceTxt) && projSurfaceTxt.includes("Dépôt propre"), "project card surface humanizes statuses without raw git/version pills");
@@ -824,9 +853,9 @@ state.sessionDetail = {
 };
 const metActBox = makeNode("div");
 renderMetricsUnifiedView(metActBox);
-const metCards = findAll(metActBox, (n) => n.className && n.className.includes("agent-card"));
-assert(collectText(metCards[0]).includes("1 min 30 s (mural 4 min)"), "Metrics session card shows active + mural");
-assert(collectText(metCards[1]).includes("4 min") && !collectText(metCards[1]).includes("mural"), "Metrics legacy session card falls back to wall_clock_s without mural");
+const metCards = findAll(metActBox, (n) => n.className && n.className.includes("g-list-row"));
+assert(collectText(metCards[0]).includes("1 min 30 s (mural 4 min)"), "Metrics session row shows active + mural");
+assert(collectText(metCards[1]).includes("4 min") && !collectText(metCards[1]).includes("mural"), "Metrics legacy session row falls back to wall_clock_s without mural");
 const metSlide = findAll(metActBox, (n) => n.className === "slide-over")[0];
 assert(collectText(metSlide).includes("1 min 30 s (mural 4 min)"), "Metrics slide-over summary shows active + mural");
 
@@ -853,28 +882,30 @@ assert(metLegInspTxt.includes("2 min 30 s") && !metLegInspTxt.includes("mural"),
 state.sessionTarget = "";
 state.sessionDetail = null;
 
-// Metrics purge slide-over: header button, 4 scopes, inline confirm danger, and reset
+// Metrics purge slide-over: Maintenance menu button, 2 scopes (workspace, history — no ignored), inline confirm danger
+state.metricsMenuOpen = true;
 state.metricsPurgeOpen = false;
 state.metricsPurgeScope = "";
 const purgeHeaderBox = makeNode("div");
 renderMetricsUnifiedView(purgeHeaderBox);
 const purgeOpenBtn = findAll(purgeHeaderBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "open-metrics-purge");
-assert(purgeOpenBtn.length === 1 && collectText(purgeOpenBtn[0]).includes("Vider les données"), "open-metrics-purge button rendered in Historique header");
+assert(purgeOpenBtn.length === 1 && collectText(purgeOpenBtn[0]).includes("Vider les données"), "open-metrics-purge button rendered inside Maintenance menu");
+state.metricsMenuOpen = false;
 
 state.metricsPurgeOpen = true;
 const purgeSlideBox = makeNode("div");
 renderMetricsUnifiedView(purgeSlideBox);
 const purgeScopes = findAll(purgeSlideBox, (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "ask-metrics-purge").map((n) => n.attrs["data-scope"]);
-assert(purgeScopes.join(",") === "history,pending,ignored,all", "purge slide-over renders all 4 scopes");
+assert(purgeScopes.join(",") === "workspace,history" && collectText(purgeSlideBox).includes("Sessions de gravity-workshop") && collectText(purgeSlideBox).includes("Historique complet") && !collectText(purgeSlideBox).includes("Ignorées"), "purge slide-over renders workspace + history scopes only (no ignored)");
 assert(findAll(purgeSlideBox, (n) => n.className && n.className.includes("inline-confirm")).length === 0, "no inline-confirm before scope selection");
 
-state.metricsPurgeScope = "history";
+state.metricsPurgeScope = "workspace";
 const purgeConfBox = makeNode("div");
 renderMetricsUnifiedView(purgeConfBox);
 const purgeInline = findAll(purgeConfBox, (n) => n.className && n.className.includes("inline-confirm") && n.className.includes("danger"));
 assert(purgeInline.length === 1 && collectText(purgeInline[0]).includes("Confirmer purge"), "inline danger confirm rendered for selected purge scope");
-const purgeConfBtn = findAll(purgeInline[0], (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "confirm-metrics-purge" && n.attrs["data-scope"] === "history");
-assert(purgeConfBtn.length === 1, "confirm-metrics-purge button targets history scope");
+const purgeConfBtn = findAll(purgeInline[0], (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "confirm-metrics-purge" && n.attrs["data-scope"] === "workspace");
+assert(purgeConfBtn.length === 1, "confirm-metrics-purge button targets workspace scope");
 state.metricsPurgeOpen = false;
 state.metricsPurgeScope = "";
 
@@ -984,8 +1015,8 @@ state.sessionDetailSub = "summary";
 state.sessionDetail = { found: true, slug: "s-dia", conversation_id: "cid-dia", status: "archived", record: state.metrics.records[0], detail: { summary: { input_tokens: 2000, output_tokens: 1000 }, diaulos: state.metrics.records[0].diaulos, agents: [] } };
 const diaMetBox = makeNode("div");
 renderMetricsUnifiedView(diaMetBox);
-const diaCards = findAll(diaMetBox, (n) => n.className && n.className.includes("agent-card"));
-assert(collectText(diaCards[0]).includes("Tours humain : 4") && collectText(diaCards[0]).includes("Échanges pairs : 5") && collectText(diaCards[0]).includes("Réponse attendue"), "Diaulos session card shows human vs peer turns and pending badge");
+const diaCards = findAll(diaMetBox, (n) => n.className && n.className.includes("g-list-row"));
+assert(collectText(diaCards[0]).includes("Tours humain : 4") && collectText(diaCards[0]).includes("Échanges pairs : 5") && collectText(diaCards[0]).includes("Réponse attendue"), "Diaulos session row shows human vs peer turns and pending badge");
 assert(!collectText(diaCards[1]).includes("Tours humain") && !collectText(diaCards[1]).includes("Échanges pairs"), "Solo session card hides Diaulos stats when peer_turns_total === 0");
 const diaSlideTxt = collectText(findAll(diaMetBox, (n) => n.className === "slide-over")[0]);
 assert(diaSlideTxt.includes("Tours humain") && diaSlideTxt.includes("Échanges pairs") && diaSlideTxt.includes("Pairs Diaulos") && diaSlideTxt.includes("remote:pc/claude:1 [distant]") && diaSlideTxt.includes("3 in / 2 out"), "Diaulos slide-over summary displays human vs peer turns and peer breakdown");
@@ -1045,11 +1076,15 @@ function collectTextExcludingDetails(node) {
   return out.join(" ");
 }
 state.metricsSub = "overview";
-state.metricsFilter = "recorded";
+state.metricsWorkspace = "gravity-workshop";
+state.metricsRepo = "all";
 state.compareOpen = false;
 state.sessionTarget = "";
 state.sessionDetail = null;
 state.metrics = {
+  workspaces: ["gravity-workshop"],
+  default_workspace: "gravity-workshop",
+  repos_by_workspace: { "gravity-workshop": ["gravity"] },
   projects: ["gravity"],
   active_sessions: [{ conversation_id: "cid-act-banner", label: "Live Moon", project: "gravity-workshop", auto_compact_count: 2 }],
   kpis: {
@@ -1074,7 +1109,7 @@ assert(findAll(effOvBox, (n) => n.className.includes("g-chip") && n.className.in
 assert(findAll(effOvBox, (n) => n.className.includes("g-chip") && n.className.includes("accent") && collectText(n).includes("/compact : 1")).length === 1, "Metrics overview /compact renders accent chip");
 const actBan = findAll(effOvBox, (n) => n.id === "g-metrics-active-banner")[0];
 assert(actBan && collectText(actBan).includes("Sessions actives (1)") && collectText(actBan).includes("Hors KPIs archivés") && collectText(actBan).includes("Live Moon") && collectText(actBan).includes("Autocompacts : 2"), "Separate Sessions actives banner rendered at top of Metrics tab");
-assert(findAll(actBan, (n) => (n.className.includes("g-chip") || n.className.includes("badge")) && n.className.includes("warn") && collectText(n).includes("Autocompacts : 2")).length === 1, "Active sessions banner shows warn badge/chip for Autocompacts = 2");
+assert(findAll(actBan, (n) => n.className.includes("g-chip") && n.className.includes("warn") && collectText(n).includes("Autocompacts : 2")).length === 1, "Active sessions banner shows warn chip for Autocompacts = 2");
 
 state.metricsSub = "sessions";
 state.compareOpen = true;
@@ -1091,24 +1126,22 @@ state.sessionDetail = {
 };
 const effSessBox = makeNode("div");
 renderMetricsUnifiedView(effSessBox);
-const effCards = findAll(effSessBox, (n) => n.className && n.className.includes("agent-card"));
-assert(effCards.length === 2 && effCards.every((c) => !collectText(c).includes("$")), "Session cards contain 0 USD");
-assert(collectText(effCards[0]).includes("Rendement : 78,0 %") && collectText(effCards[0]).includes("Tok/mut. : 1 k") && collectText(effCards[0]).includes("Autocompacts : 3") && collectText(effCards[0]).includes("/compact : 1"), "Session card shows Token Efficiency & Autocompacts");
+const effCards = findAll(effSessBox, (n) => n.className && n.className.includes("g-list-row"));
+assert(effCards.length === 2 && effCards.every((c) => !collectText(c).includes("$")), "Session rows contain 0 USD");
+assert(collectText(effCards[0]).includes("Rendement : 78,0 %") && collectText(effCards[0]).includes("Tok/mut. : 1 k") && collectText(effCards[0]).includes("Autocompacts : 3") && collectText(effCards[0]).includes("/compact : 1"), "Session row shows Token Efficiency & Autocompacts");
 const effCmp = findAll(effSessBox, (n) => n.id === "g-metrics-comparator")[0];
 const effCmpTxt = collectText(effCmp);
 assert(!effCmpTxt.includes("$") && effCmpTxt.includes("Efficacité %") && effCmpTxt.includes("Tok/mut.") && effCmpTxt.includes("Autocompacts"), "Comparator compares Efficacité %, Tok/mut., Autocompacts with 0 USD");
 const effSlide = findAll(effSessBox, (n) => n.className === "slide-over")[0];
-const effSlideOutsideDetails = collectTextExcludingDetails(effSlide);
-assert(!effSlideOutsideDetails.includes("$") && !effSlideOutsideDetails.includes("Coût"), "Slide-Over summary renders 0 USD outside <details>");
-assert(effSlideOutsideDetails.includes("Autocompacts : 3") && effSlideOutsideDetails.includes("/compact : 1") && effSlideOutsideDetails.includes("Efficacité Token"), "Slide-Over displays Autocompacts, /compact and Efficacité Token prominently");
-const costFold = findAll(effSlide, (n) => n.id === "g-slideover-cost-fold")[0];
-assert(costFold && costFold.tagName === "DETAILS" && !costFold.open && collectText(costFold).includes("$8.5000") && collectText(costFold).includes("$3.1000"), "Slide-Over relegates USD cost details into collapsed <details>");
+const effSlideTxt = collectText(effSlide);
+assert(!effSlideTxt.includes("$") && !effSlideTxt.includes("Coût") && findAll(effSlide, (n) => n.id === "g-slideover-cost-fold").length === 0, "Slide-Over summary renders 0 USD everywhere (no cost fold)");
+assert(effSlideTxt.includes("Autocompacts : 3") && effSlideTxt.includes("/compact : 1") && effSlideTxt.includes("Efficacité Token"), "Slide-Over displays Autocompacts, /compact and Efficacité Token prominently");
 
 state.sessionDetailSub = "agents";
 const effAgBox = makeNode("div");
 renderMetricsUnifiedView(effAgBox);
 const effAgSlide = findAll(effAgBox, (n) => n.className === "slide-over")[0];
-assert(!collectTextExcludingDetails(effAgSlide).includes("$"), "Slide-Over agents inspector renders 0 USD outside <details>");
+assert(!collectText(effAgSlide).includes("$") && !collectText(effAgSlide).includes("Coût"), "Slide-Over agents inspector renders 0 USD everywhere");
 state.sessionTarget = ""; state.sessionDetail = null; state.compareOpen = false; state.metrics.active_sessions = [];
 
 // TASK-UX-35: .g-chip 4 states, L-connector integrated chevron, multi-span active_spans + .g-gantt-lifespan, Session mode chip, zero Atelier/Code/USD
@@ -1205,8 +1238,10 @@ class TestUiLiveAndCharts(unittest.TestCase):
             "navigateTo", "applyHostContext", "openMarkdownFile", "renderArchitectView", "captureFocusAndScroll",
         ):
             self.assertIn(js_symbol, html)
-        for purge_tok in ("open-metrics-purge", "ask-metrics-purge", "confirm-metrics-purge", "Vider les données", "history", "pending", "ignored"):
+        for purge_tok in ("open-metrics-purge", "ask-metrics-purge", "confirm-metrics-purge", "Vider les données", "workspace", "history"):
             self.assertIn(purge_tok, html)
+        for removed_tok in ("À enregistrer", "Tout enregistrer", "Ignorées", "Réactiver", "g-slideover-cost-fold", "Détails coût", "_renderPendingCard", "_renderPendingBanner"):
+            self.assertNotIn(removed_tok, html)
 
     def test_app_controller_and_live_view_contracts(self) -> None:
         self.assertNotIn("pollInFlight", APP_JS)
@@ -1216,9 +1251,12 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertNotIn("680", APP_JS)
         self.assertNotIn("860px", WIDGET_CSS)
         self.assertIn("760", APP_JS)
+        self.assertNotIn("pending_sessions", APP_JS)
         for token in (
             "inflight", "reqSeq", "ResizeObserver", "Escape", "CLICK_HANDLERS", "g-content", "g-slideover",
             "data-freshness", "livePhaseFilter", "metricsAxis", "auditCompareA", "auditCompareB",
+            "metricsWorkspace", "metricsRepo", "slideStack", "slideover-back", "← Retour",
+            "toggle-metrics-menu", "toggle-audit-compare", "nav-history",
             "metricsLimit", "open-live-session", "live-reset-session", "metrics-load-more", "isLiveArchived",
             "CSS.escape", "ev.source", "ui/resource-teardown", "cleanupResources", "retry-toast",
             "filter-live-events", "aria-labelledby", "APP_VERSION", "fullConversation", "toggle-live-full", "full_conversation",
@@ -1268,6 +1306,13 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertNotIn("_wsKind", METRICS_VIEWS_JS)
         self.assertNotIn("Moy. utiles / session", METRICS_VIEWS_JS)
         self.assertNotIn('"sticky"', METRICS_VIEWS_JS)
+        for forbidden_met in (
+            "_renderPendingCard", "_renderPendingBanner", "À enregistrer", "Enregistrer", "Tout enregistrer",
+            "Ignorées", "Ignorer", "Réactiver", "renderWorkspaceKindBadge", "fmtUsd", "cost_usd",
+            "g-slideover-cost-fold", "Atelier", "makeBadge", "($)", "USD",
+        ):
+            self.assertNotIn(forbidden_met, METRICS_VIEWS_JS)
+        self.assertIsNone(re.search(r"\$\s*\d", METRICS_VIEWS_JS))
         self.assertIn("g-audit-cmp-fold", METRICS_VIEWS_JS)
         self.assertIn("g-metrics-comparator", METRICS_VIEWS_JS)
         self.assertIn("_clearMetricsSlideState", METRICS_VIEWS_JS)
@@ -1277,13 +1322,23 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertIn("Échanges pairs", METRICS_VIEWS_JS)
         self.assertIn("Pairs Diaulos", METRICS_VIEWS_JS)
         self.assertIn("g-metrics-active-banner", METRICS_VIEWS_JS)
-        self.assertIn("g-slideover-cost-fold", METRICS_VIEWS_JS)
         self.assertIn("Efficacité Token", METRICS_VIEWS_JS)
+        self.assertIn("g-list-group", METRICS_VIEWS_JS)
+        self.assertIn("g-list-row", METRICS_VIEWS_JS)
+        self.assertIn("Tous les dépôts", METRICS_VIEWS_JS)
+        self.assertIn("Par Modèle", METRICS_VIEWS_JS)
+        self.assertIn("Par Mode", METRICS_VIEWS_JS)
+        self.assertIn("Par Dépôt", METRICS_VIEWS_JS)
+        self.assertIn("← Retour", METRICS_VIEWS_JS)
         self.assertIn("tbl-responsive", VIEWS_JS)
         self.assertIn("data-label", VIEWS_JS)
         self.assertIn("data-global-search", VIEWS_JS)
         self.assertIn("Worktrees actifs", VIEWS_JS)
         self.assertIn("copy-path", VIEWS_JS)
+        self.assertIn("makeChip", VIEWS_JS)
+        for forbidden_views in ("fmtUsd", "makeBadge", "renderWorkspaceKindBadge", "cost_usd", "($)", "USD"):
+            self.assertNotIn(forbidden_views, VIEWS_JS)
+        self.assertIsNone(re.search(r"\$\s*\d", VIEWS_JS))
         self.assertNotIn("top_entries", VIEWS_JS.replace("info.top_entries", ""))
 
     def test_js_syntax_and_dom_renderers(self) -> None:
@@ -1517,14 +1572,14 @@ const window = {
   state.overview = { doctor: { status: "ok" }, tabs: [{ id: "metrics", kind: "metrics", label: "Historique" }] };
   state.activeTab = "metrics";
   state.metricsSub = "sessions";
-  state.metrics = { signature: "old-sig", kpis: { sessions_count: 1 }, records: [{ conversation_id: "cid-1", label: "S1", status: "archived" }], pending_sessions: [{ conversation_id: "cid-orph", brain_exists: false, orphan: true }], ignored_sessions: [], audits: [] };
+  state.metrics = { signature: "old-sig", kpis: { sessions_count: 1 }, records: [{ conversation_id: "cid-1", detail_slug: "s1", label: "S1", status: "archived" }], audits: [] };
 
-  // Test inline confirm click handlers on pending card
+  // Test inline confirm click handlers in session slide-over
   const fakeBtn = mkNode("button");
   fakeBtn.setAttribute("data-action", "ask-remove-session");
-  fakeBtn.setAttribute("data-target", "cid-orph");
+  fakeBtn.setAttribute("data-target", "s1");
   CLICK_HANDLERS["ask-remove-session"](fakeBtn);
-  if (!state.sessionDeleteConfirm || state.pendingDeleteTarget !== "cid-orph") {
+  if (!state.sessionDeleteConfirm || state.pendingDeleteTarget !== "s1") {
     throw new Error("ask-remove-session failed to set pendingDeleteTarget");
   }
   CLICK_HANDLERS["cancel-remove-session"]();
@@ -1756,10 +1811,10 @@ const window = {
   applyHostContext({ containerDimensions: { width: 760 }, displayMode: "inline" });
   if (state.layoutMode !== "wide") throw new Error("760px should be wide");
 
-  // Topbar clean brand-sub & tab badges (.tab-badge, .tab-dot, zero .tab-count)
+  // Topbar clean brand-sub & tab badges (.tab-badge on Live only, .tab-dot on System, NO pending badge on Historique)
   state.overview = { doctor: { status: "warn", module_count: 3 }, gravity_home: "/tmp/should-not-appear", tabs: [{ id: "live", kind: "live", label: "Session" }, { id: "metrics", kind: "metrics", label: "Historique" }, { id: "overview", kind: "core", label: "Système" }] };
   state.live = { available: true, summary: { error_count: 2 }, agents: [], recent_events: [] };
-  state.metrics = { pending_sessions: [{ conversation_id: "p1" }, { conversation_id: "p2" }], records: [], ignored_sessions: [], audits: [] };
+  state.metrics = { workspaces: ["gravity-workshop"], default_workspace: "gravity-workshop", pending_sessions: [{ conversation_id: "p1" }, { conversation_id: "p2" }], records: [], ignored_sessions: [], audits: [] };
   lastTabsKey = "";
   renderHeader();
   if (nodesById["g-brand-sub"] && nodesById["g-brand-sub"].textContent !== "") {
@@ -1768,9 +1823,71 @@ const window = {
   const liveBadge = Array.from(nodesById["g-tab-live"].children || []).find((c) => String(c.className || "").includes("tab-badge"));
   const metBadge = Array.from(nodesById["g-tab-metrics"].children || []).find((c) => String(c.className || "").includes("tab-badge"));
   const sysDot = Array.from(nodesById["g-tab-overview"].children || []).find((c) => String(c.className || "").includes("tab-dot"));
-  if (!liveBadge || liveBadge.textContent !== "2" || !metBadge || metBadge.textContent !== "2" || !sysDot || !String(sysDot.className).includes("warn")) {
-    throw new Error("renderHeader failed to render tab badges/dot");
+  if (!liveBadge || liveBadge.textContent !== "2" || metBadge || !sysDot || !String(sysDot.className).includes("warn")) {
+    throw new Error("renderHeader should show Live badge + System dot and omit Historique pending badge");
   }
+
+  // Test hydrateInitialPayload with filters.workspace="" triggers gravity_get_metrics_state with default_workspace
+  state.metricsWorkspace = "";
+  state.metricsRepo = "all";
+  calls.length = 0;
+  hydrateInitialPayload({
+    initial_view: "metrics",
+    overview: state.overview,
+    metrics: { workspaces: ["gravity-workshop", "saas-app"], default_workspace: "gravity-workshop", filters: { workspace: "" }, repos_by_workspace: { "gravity-workshop": ["gravity"] }, records: [], audits: [] }
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  if (state.metricsWorkspace !== "gravity-workshop") {
+    throw new Error("hydrateInitialPayload did not initialize metricsWorkspace from default_workspace");
+  }
+  if (!calls.some((c) => c.name === "gravity_get_metrics_state" && c.args.workspace === "gravity-workshop")) {
+    throw new Error("hydrateInitialPayload with filters.workspace='' did not reload gravity_get_metrics_state with default_workspace");
+  }
+  calls.length = 0;
+  state.metricsRepo = "gravity";
+  await loadMetricsState(false, true);
+  const mCall = calls.find((c) => c.name === "gravity_get_metrics_state");
+  if (!mCall || mCall.args.workspace !== "gravity-workshop" || mCall.args.repo !== "gravity") {
+    throw new Error("loadMetricsState did not forward workspace and repo to gravity_get_metrics_state");
+  }
+  calls.length = 0;
+  (docListeners.change || []).forEach((fn) => fn({ target: { id: "g-metrics-ws", value: "saas-app" } }));
+  await new Promise((r) => setTimeout(r, 20));
+  if (state.metricsWorkspace !== "saas-app" || state.metricsRepo !== "all" || !calls.some((c) => c.name === "gravity_get_metrics_state" && c.args.workspace === "saas-app" && c.args.repo === "all")) {
+    throw new Error("Changing #g-metrics-ws did not reset metricsRepo='all' and reload loadMetricsState");
+  }
+  const navHistBtn = mkNode("button");
+  navHistBtn.setAttribute("data-workspace", "gravity-workshop");
+  navHistBtn.setAttribute("data-repo", "gravity");
+  CLICK_HANDLERS["nav-history"](navHistBtn);
+  if (state.activeTab !== "metrics" || state.metricsWorkspace !== "gravity-workshop" || state.metricsRepo !== "gravity" || state.metricsSub !== "sessions") {
+    throw new Error("nav-history from Projets did not set metricsWorkspace and metricsRepo");
+  }
+
+  // Test slideStack + ← Retour button in #g-slideover (Session -> METRICS.md -> ← Retour -> Audit -> ← Retour)
+  state.activeTab = "metrics";
+  state.metricsSub = "sessions";
+  await openSessionDetail("s-stack");
+  if (!state.slideOver || state.slideStack.length !== 1 || nodesById["g-slideover"].querySelectorAll && findAll(nodesById["g-slideover"], (n) => n.attrs && n.attrs["data-action"] === "slideover-back").length !== 0) {
+    throw new Error("Single-level slide-over should not render ← Retour");
+  }
+  await openMarkdownFile("file:///tmp/METRICS.md", { push: true });
+  if (state.slideStack.length !== 2 || findAll(nodesById["g-slideover"], (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "slideover-back" && collectText(n).includes("← Retour")).length !== 1) {
+    throw new Error("Pushing markdown onto slideStack did not render ← Retour");
+  }
+  CLICK_HANDLERS["slideover-back"]();
+  if (state.slideStack.length !== 1 || state.slideOver._metricsKind !== "session") {
+    throw new Error("slideover-back did not pop back to session slide-over");
+  }
+  await openAuditReader("aud-linked.md", true);
+  if (state.slideStack.length !== 2 || findAll(nodesById["g-slideover"], (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "slideover-back").length !== 1) {
+    throw new Error("Pushing linked audit onto slideStack did not render ← Retour");
+  }
+  CLICK_HANDLERS["slideover-back"]();
+  if (state.slideStack.length !== 1 || state.auditTarget !== "" || state.slideOver._metricsKind !== "session") {
+    throw new Error("slideover-back from audit did not restore session and clear auditTarget");
+  }
+  _clearSel(); renderSlideOver();
 
   // open-history CTA switches to metrics sessions
   CLICK_HANDLERS["open-history"]();
@@ -1843,34 +1960,47 @@ const window = {
     throw new Error("select-tab did not clear metrics slideOver/sessionTarget");
   }
 
-  // Test metrics purge UI handlers: open, ask, cancel, invalid scope fail-closed, confirm purge -> invalidate state.live & reset selectedSessionId
+  // Test metrics purge UI handlers: open, ask, cancel, invalid/ignored scope fail-closed, confirm purge (workspace + history) -> invalidate state.live & reset selectedSessionId
   state.activeTab = "metrics";
+  state.metricsWorkspace = "gravity-workshop";
   state.live = { signature: "stale-live-sig", available: true };
   state.liveUi.selectedSessionId = "cid-old-selected";
   CLICK_HANDLERS["open-metrics-purge"]();
   if (!state.metricsPurgeOpen || state.metricsPurgeScope !== "") {
     throw new Error("open-metrics-purge failed to open purge state");
   }
-  const askAllBtn = mkNode("button");
-  askAllBtn.setAttribute("data-scope", "all");
-  CLICK_HANDLERS["ask-metrics-purge"](askAllBtn);
-  if (state.metricsPurgeScope !== "all") throw new Error("ask-metrics-purge failed to set scope");
+  const askWsBtn = mkNode("button");
+  askWsBtn.setAttribute("data-scope", "workspace");
+  CLICK_HANDLERS["ask-metrics-purge"](askWsBtn);
+  if (state.metricsPurgeScope !== "workspace") throw new Error("ask-metrics-purge failed to set workspace scope");
   CLICK_HANDLERS["cancel-metrics-purge"]();
   if (state.metricsPurgeScope !== "") throw new Error("cancel-metrics-purge failed to reset scope");
 
   calls.length = 0;
-  const badPurgeBtn = mkNode("button");
-  badPurgeBtn.setAttribute("data-scope", "invalid-scope");
-  CLICK_HANDLERS["confirm-metrics-purge"](badPurgeBtn);
-  if (calls.length !== 0) throw new Error("confirm-metrics-purge accepted invalid scope");
+  for (const badSc of ["invalid-scope", "ignored", "pending", "all"]) {
+    const badPurgeBtn = mkNode("button");
+    badPurgeBtn.setAttribute("data-scope", badSc);
+    CLICK_HANDLERS["confirm-metrics-purge"](badPurgeBtn);
+  }
+  if (calls.length !== 0) throw new Error("confirm-metrics-purge accepted disallowed scope");
 
+  const confWsBtn = mkNode("button");
+  confWsBtn.setAttribute("data-scope", "workspace");
+  CLICK_HANDLERS["confirm-metrics-purge"](confWsBtn);
+  await new Promise((r) => setTimeout(r, 30));
+  const wsPurgeCall = calls.find((c) => c.name === "gravity_metrics_action" && c.args.action === "purge" && c.args.scope === "workspace");
+  if (!wsPurgeCall || wsPurgeCall.args.workspace !== "gravity-workshop" || wsPurgeCall.args.confirm !== true) {
+    throw new Error("confirm-metrics-purge did not dispatch workspace purge with workspace and confirm=true");
+  }
+
+  CLICK_HANDLERS["open-metrics-purge"]();
   const confPurgeBtn = mkNode("button");
   confPurgeBtn.setAttribute("data-scope", "history");
   CLICK_HANDLERS["confirm-metrics-purge"](confPurgeBtn);
   await new Promise((r) => setTimeout(r, 30));
-  const purgeCall = calls.find((c) => c.name === "gravity_metrics_action" && c.args.action === "purge");
+  const purgeCall = calls.find((c) => c.name === "gravity_metrics_action" && c.args.action === "purge" && c.args.scope === "history");
   if (!purgeCall || purgeCall.args.scope !== "history" || purgeCall.args.confirm !== true) {
-    throw new Error("confirm-metrics-purge did not dispatch gravity_metrics_action purge with scope and confirm=true");
+    throw new Error("confirm-metrics-purge did not dispatch gravity_metrics_action purge with scope=history and confirm=true");
   }
   if (state.metricsPurgeOpen || state.metricsPurgeScope !== "" || state.slideOver !== null) {
     throw new Error("purge success did not close slide-over state");
