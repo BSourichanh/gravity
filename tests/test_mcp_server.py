@@ -569,13 +569,21 @@ class TestMcpServer(unittest.TestCase):
             )["result"]["structuredContent"]  # type: ignore[index]
             self.assertTrue(lv1["available"])
             self.assertEqual(lv1["selected_session"]["conversation_id"], live_cid)
+            self.assertTrue(lv1["selected_session"]["full_conversation"])
             lv2 = mcp_server.handle_jsonrpc_message(
                 {"jsonrpc": "2.0", "id": 113, "method": "tools/call", "params": {"name": "gravity_get_live_session", "arguments": {"since_signature": lv1["signature"]}}},
                 ctx=ctx,
             )["result"]["structuredContent"]  # type: ignore[index]
             self.assertTrue(lv2["unchanged"])
+            lv_win = mcp_server.handle_jsonrpc_message(
+                {"jsonrpc": "2.0", "id": 1130, "method": "tools/call", "params": {"name": "gravity_get_live_session", "arguments": {"since_signature": lv1["signature"], "full_conversation": False}}},
+                ctx=ctx,
+            )["result"]["structuredContent"]  # type: ignore[index]
+            self.assertTrue(lv_win["changed"])
+            self.assertFalse(lv_win["selected_session"]["full_conversation"])
+            self.assertEqual(lv_win["selected_session"]["session_key"], live_cid)
             lv_full = mcp_server.handle_jsonrpc_message(
-                {"jsonrpc": "2.0", "id": 1130, "method": "tools/call", "params": {"name": "gravity_get_live_session", "arguments": {"since_signature": lv1["signature"], "full_conversation": True}}},
+                {"jsonrpc": "2.0", "id": 1131, "method": "tools/call", "params": {"name": "gravity_get_live_session", "arguments": {"since_signature": lv_win["signature"], "full_conversation": True}}},
                 ctx=ctx,
             )["result"]["structuredContent"]  # type: ignore[index]
             self.assertTrue(lv_full["changed"])
@@ -1215,6 +1223,108 @@ class TestMcpServer(unittest.TestCase):
                 self.assertEqual(sc["initial_metrics_sub"], "")
                 self.assertEqual(m_met.call_args.kwargs["workspace"], "gravity-workshop")
                 self.assertEqual(m_met.call_args.kwargs["repo"], "gravity")
+
+    def test_open_gravity_dashboard_loads_full_conversation_for_reused_session(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            g_home = tmp_path / "gravity-home"
+            fake_user = tmp_path / "user-home"
+            fake_user.mkdir()
+            plugins_root = tmp_path / "plugins"
+            met_home = g_home / "metrics"
+            brain_dir = tmp_path / "brain"
+            (g_home / "core").mkdir(parents=True)
+            met_home.mkdir(parents=True)
+
+            live_meta_spi = """\
+import argparse, json, pathlib, sys
+p = argparse.ArgumentParser()
+p.add_argument("--view", default="")
+p.add_argument("--since-signature", default="")
+p.add_argument("--action", default="")
+p.add_argument("--json", action="store_true")
+a = p.parse_args()
+req = json.loads(sys.stdin.read() or "{}")
+m_home = pathlib.Path((req.get("context") or {}).get("metrics_home") or ".")
+if a.view == "live-meta":
+    caps = json.loads((m_home / "captures.json").read_text(encoding="utf-8"))
+    rec = json.loads((m_home / "recorded.json").read_text(encoding="utf-8"))
+    print(json.dumps({"ok": True, "active_captures": caps, "session_meta": {}, "recorded_by_cid": rec, "recent_archived": [], "signature": "lm-reused"}))
+else:
+    print(json.dumps({"available": True, "changed": True, "unchanged": False, "signature": "m", "records": [], "kpis": {}, "pending_sessions": [], "ignored_sessions": [], "audits": []}))
+"""
+            _write_fake_plugin(plugins_root, mod_id="core", plugin_name="gravity", ui_mode="core")
+            _write_fake_plugin(
+                plugins_root,
+                mod_id="metrics",
+                plugin_name="gravity-metrics",
+                dashboard_cfg={"provider_script": "scripts/dashboard_provider.py", "views": ["metrics", "live-meta"], "actions": []},
+                provider_script_body=live_meta_spi,
+            )
+
+            cid = "11111111-aaaa-bbbb-cccc-000000000010"
+            old_sub_cid = "22222222-aaaa-bbbb-cccc-000000000020"
+            new_sub_cid = "33333333-aaaa-bbbb-cccc-000000000030"
+
+            def _write_jsonl(path: Path, rows: list[dict]) -> None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+            _write_jsonl(
+                brain_dir / cid / ".system_generated" / "logs" / "transcript.jsonl",
+                [
+                    {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-29T09:00:00Z", "content": "/swarm"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-29T09:01:00Z", "input_tokens": 500, "output_tokens": 100},
+                    {"step_index": 2, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T10:00:01Z", "content": "/gravity dashboard"},
+                    {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:11Z", "input_tokens": 120, "output_tokens": 40},
+                ],
+            )
+            _write_jsonl(
+                brain_dir / old_sub_cid / ".system_generated" / "logs" / "transcript.jsonl",
+                [{"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-29T09:01:20Z", "input_tokens": 200, "output_tokens": 50}],
+            )
+            _write_jsonl(
+                brain_dir / new_sub_cid / ".system_generated" / "logs" / "transcript.jsonl",
+                [{"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:00:15Z", "input_tokens": 80, "output_tokens": 20}],
+            )
+            sub_dir = brain_dir / cid / ".system_generated" / "subagents"
+            sub_dir.mkdir(parents=True)
+            (sub_dir / f"{old_sub_cid}.json").write_text(
+                json.dumps({"conversationId": old_sub_cid, "spawnStepIndex": 1, "state": "SUBAGENT_STATE_COMPLETED", "subagentDescriptor": {"typeName": "builder", "role": "Old"}}),
+                encoding="utf-8",
+            )
+            (sub_dir / f"{new_sub_cid}.json").write_text(
+                json.dumps({"conversationId": new_sub_cid, "spawnStepIndex": 3, "state": "SUBAGENT_STATE_COMPLETED", "subagentDescriptor": {"typeName": "explore", "role": "New"}}),
+                encoding="utf-8",
+            )
+            (met_home / "recorded.json").write_text(
+                json.dumps({cid: {"conversation_id": cid, "label": "Old Label", "status": "archived", "ended_at": "2026-11-29T09:05:00Z"}}),
+                encoding="utf-8",
+            )
+            (met_home / "captures.json").write_text(
+                json.dumps({cid: {"label": "Reused Run", "project": "gravity", "start_step": 2, "started_at": "2026-11-30T10:00:00Z"}}),
+                encoding="utf-8",
+            )
+
+            ctx = {
+                "gravity_home": g_home,
+                "plugin_roots": [plugins_root],
+                "home_dir": fake_user,
+                "brain_dir": brain_dir,
+                "metrics_home": met_home,
+            }
+            res = mcp_server.handle_jsonrpc_message(
+                {"jsonrpc": "2.0", "id": 411, "method": "tools/call", "params": {"name": "open_gravity_dashboard", "arguments": {}}},
+                ctx=ctx,
+            )["result"]  # type: ignore[index]
+            self.assertFalse(res["isError"])
+            live_sc = res["structuredContent"]["live"]
+            sel = live_sc["selected_session"]
+            self.assertTrue(sel["full_conversation"])
+            self.assertFalse(sel["windowed"])
+            self.assertEqual(sel["hidden_subagents_count"], 0)
+            self.assertEqual(sel["start_step"], 2)
+            self.assertEqual({a["conversation_id"] for a in live_sc["agents"]}, {cid, old_sub_cid, new_sub_cid})
 
     def test_metrics_action_purge_workspace_validation_and_dispatch(self) -> None:
         with mock.patch.object(

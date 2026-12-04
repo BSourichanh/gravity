@@ -239,6 +239,31 @@ class TestCoreAndGenericProviders(unittest.TestCase):
             )
             self.assertEqual(unchanged, {"changed": False, "unchanged": True, "signature": ov["signature"]})
 
+    def test_mcp_app_non_dedicated_modules_excluded_from_tabs_but_kept_in_modules(self) -> None:
+        raw_modules = [
+            {"id": "core", "plugin_name": "gravity", "valid": True, "ui": {"mode": "core"}},
+            {"id": "ui", "plugin_name": "gravity-ui", "valid": True, "ui": {"mode": "mcp-app"}},
+            {"id": "studio", "plugin_name": "gravity-studio", "valid": True, "ui": {"mode": " MCP-APP "}},
+            {"id": "bridge", "plugin_name": "gravity-bridge", "valid": True, "ui": {"mode": "none"}},
+            {"id": "custom", "plugin_name": "gravity-custom", "valid": True},
+        ]
+        tabs = build_dashboard_tabs(raw_modules)
+        self.assertEqual([t["id"] for t in tabs], ["live", "overview", "bridge", "custom"])
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _clean_env(), clear=True):
+            tmp_path = Path(tmp)
+            g_home = tmp_path / "gravity-home"
+            fake_user = tmp_path / "user-home"
+            fake_user.mkdir()
+            plugins_root = tmp_path / "plugins"
+            _write_module_plugin(plugins_root, mod_id="core", plugin_name="gravity", ui_mode="core")
+            _write_module_plugin(plugins_root, mod_id="ui", plugin_name="gravity-ui", ui_mode="mcp-app")
+            _write_module_plugin(plugins_root, mod_id="bridge", plugin_name="gravity-bridge", ui_mode="none")
+
+            ov = api.get_overview(gravity_home=g_home, plugin_roots=[plugins_root], home_dir=fake_user)
+            self.assertEqual([t["id"] for t in ov["tabs"]], ["live", "overview", "bridge"])
+            self.assertEqual({m["id"] for m in ov["modules"]}, {"core", "ui", "bridge"})
+
     def test_core_overview_corrupt_registry_fallback_and_read_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _clean_env(), clear=True):
             tmp_path = Path(tmp)

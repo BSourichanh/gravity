@@ -215,6 +215,7 @@ def _handle_open_gravity_dashboard(args: dict[str, Any], ctx: dict[str, Any]) ->
     if initial_view == "live" or "live" in tab_ids:
         jobs["live"] = lambda: api.get_live_session_state(
             session_id=initial_target if initial_view == "live" else "",
+            full_conversation=True,
             ws=initial_ws,
             gravity_home=ctx.get("gravity_home"),
             brain_dir=ctx.get("brain_dir"),
@@ -418,7 +419,7 @@ def _handle_get_live_session(args: dict[str, Any], ctx: dict[str, Any]) -> dict[
         session_id=str(args.get("session_id") or "").strip(),
         since_signature=str(args.get("since_signature") or "").strip(),
         include_events=bool(args.get("include_events", True)),
-        full_conversation=bool(args.get("full_conversation", False)),
+        full_conversation=bool(args.get("full_conversation", True)),
         ws=str(args.get("ws") or "").strip(),
         gravity_home=ctx.get("gravity_home"),
         brain_dir=ctx.get("brain_dir"),

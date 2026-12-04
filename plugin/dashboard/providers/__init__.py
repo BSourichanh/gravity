@@ -125,6 +125,10 @@ def build_dashboard_tabs(modules: Sequence[dict[str, Any]]) -> list[dict[str, An
     )
 
     for mod in ordered_others:
+        ui_cfg = mod.get("ui") or {}
+        raw_mode = ui_cfg.get("mode") if isinstance(ui_cfg, dict) else None
+        if isinstance(raw_mode, str) and raw_mode.strip().lower() == "mcp-app":
+            continue
         mod_id = str(mod["id"])
         label = str(mod.get("display_name") or mod.get("plugin_name") or mod_id.title())
         tabs.append(
