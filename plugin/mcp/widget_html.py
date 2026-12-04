@@ -648,7 +648,7 @@ def _shorten_css_vars(css_text: str, js_text: str) -> tuple[str, str]:
 
 
 def render_dashboard_html() -> str:
-    """Return the self-contained SEP-1865 HTML5 dashboard document (<= 145 000 B)."""
+    """Return the self-contained SEP-1865 HTML5 dashboard document."""
     css_raw = str(getattr(ui_pkg, "WIDGET_CSS", "") or "").strip()
     css_text = _minify_css(css_raw)
     js_fragments = [

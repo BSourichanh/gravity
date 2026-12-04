@@ -295,7 +295,7 @@ class TestValidate(unittest.TestCase):
                     "x.outerHTML=1;x.insertAdjacentHTML('beforeend','a');"
                     "document.write(1);eval('1');new Function('return 1');"
                     "location='javascript:void(0)';"
-                    + ("a" * 146_000)
+                    + ("a" * (512 * 1024 + 100))
                     + '</script></div>"\n'
                 ),
                 encoding="utf-8",
@@ -322,7 +322,40 @@ class TestValidate(unittest.TestCase):
                 "gravity_get_overview",
             ):
                 self.assertIn(token, joined)
-            self.assertTrue(any("145000" in w or "145 000" in w for w in rep.warnings), msg=rep.warnings)
+            self.assertTrue(any(str(512 * 1024) in w for w in rep.warnings), msg=rep.warnings)
+
+    def test_mcp_html_budget_512k_advisory_non_blocking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            copy_dir = Path(tmp) / "plugin"
+            shutil.copytree(PLUGIN_ROOT, copy_dir, ignore=shutil.ignore_patterns("__pycache__"))
+            widget = copy_dir / "mcp" / "widget_html.py"
+
+            # Under 512 KiB (e.g. 300 KiB > old 150 KiB cap): 0 errors, 0 warnings
+            widget.write_text(
+                'def render_dashboard_html():\n    return "<div>' + ("a" * (300 * 1024)) + '</div>"\n',
+                encoding="utf-8",
+            )
+            rep_ok = plugin_validator.Report()
+            plugin_validator._run_mcp_dry_run(copy_dir, rep_ok)
+            self.assertTrue(rep_ok.ok(strict=True), msg=(rep_ok.errors, rep_ok.warnings))
+
+            # Over 512 KiB: non-blocking warning (0 errors)
+            widget.write_text(
+                'def render_dashboard_html():\n    return "<div>' + ("a" * (513 * 1024)) + '</div>"\n',
+                encoding="utf-8",
+            )
+            rep_warn = plugin_validator.Report()
+            plugin_validator._run_mcp_dry_run(copy_dir, rep_warn)
+            self.assertEqual(rep_warn.errors, [])
+            self.assertTrue(rep_warn.ok(strict=False))
+            self.assertTrue(any(str(512 * 1024) in w for w in rep_warn.warnings), msg=rep_warn.warnings)
+
+            # Empty HTML remains blocking error
+            widget.write_text('def render_dashboard_html():\n    return "   "\n', encoding="utf-8")
+            rep_empty = plugin_validator.Report()
+            plugin_validator._run_mcp_dry_run(copy_dir, rep_empty)
+            self.assertFalse(rep_empty.ok(strict=False))
+            self.assertTrue(any("vide" in e.lower() for e in rep_empty.errors), msg=rep_empty.errors)
 
     def test_suggested_prompts_ux_guards(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

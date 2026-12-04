@@ -39,8 +39,15 @@ function renderNoticeWithCta(msg,tone,ctas){
 const w=el("div","notice"+(tone?" "+tone:"")),row=el("div","panel-head"),r=_mkCtas(ctas);
 _ap(row,el("span",null,String(msg||"")),r);return _ap(w,row);
 }
-function renderWorkspaceKindBadge(k){const a=_lc(k)==="atelier";return makeBadge(a?"Atelier":"Code",a?"atelier":"code")}
-function renderStatusBadge(st){const m={active:["Actif","ok"],waiting:["En attente","warn"],error:["Erreur","error"],interrupted:["Interrompu","warn"]}[_lc(st||"done")];return makeBadge(m?m[0]:"Terminé",m?m[1]:"")}
+function makeChip(l,t,mono){
+const k=t==="info"?"accent":(t==="crit"||t==="danger"?"error":String(t||""));
+const c=el("span","g-chip"+(k?" "+k:"")+(mono?" mono":""));
+if(k==="ok"||k==="warn"||k==="error")c.appendChild(el("span","g-chip-dot",null,{"aria-hidden":"true"}));
+c.appendChild(el("span",null,String(l==null?"":l)));
+return c;
+}
+function renderWorkspaceKindBadge(){return null}
+function renderStatusBadge(st){const m={active:["Actif","ok"],waiting:["En attente","warn"],error:["Erreur","error"],interrupted:["Interrompu","warn"]}[_lc(st||"done")];return makeChip(m?m[0]:"Terminé",m?m[1]:"")}
 function resolveAgentModel(ag){
 if(!ag||typeof ag!=="object")return"";
 const isU=(v)=>!v||_lc(v).trim()==="unknown";
@@ -61,7 +68,7 @@ s=s.replace(/^claude-(sonnet|opus|haiku)-(\d+)[-.](\d+).*$/i,(_,f,a,b)=>(f[0].to
 return s.length>20?s.slice(0,19)+"…":s;
 }
 function resolveAgentToolCalls(ag){return(ag&&typeof ag==="object")?Math.max(0,Number(_pick(ag.tool_calls_total,ag.tool_calls))||0):0}
-function renderSourceBadge(s){const k=_lc(s).trim();if(!k)return null;const m={root:["Racine","src-root"],swarm:["Swarm","src-swarm"],subagent:["Subagent","src-subagent"],workflow:["Workflow","src-workflow"]}[k];return m?makeBadge(m[0],m[1]):makeBadge(String(s),"src-other")}
+function renderSourceBadge(s){const k=_lc(s).trim();if(!k)return null;const m={root:["Racine","accent"],swarm:["Swarm",""],subagent:["Subagent",""],workflow:["Workflow",""]}[k];return makeChip(m?m[0]:String(s),m?m[1]:"")}
 function renderFiliationLabel(ag,idMap){
 if(!ag||typeof ag!=="object")return null;
 const hasD=ag.depth!==null&&ag.depth!==undefined&&ag.depth!==""&&isFinite(Number(ag.depth)),d=hasD?Math.max(0,Math.round(Number(ag.depth))):null,pid=ag.parent_id?String(ag.parent_id):"";
@@ -79,7 +86,7 @@ const last=coords[coords.length-1].split(",");svg.appendChild(svgEl("circle",{cx
 function renderContextGauge(curT,maxT,opts){
 const o=opts||{},cur=Math.max(0,Number(curT)||0),peak=Math.max(cur,Number(maxT)||0),lim=Math.max(CTX_CRIT_TOKENS,Number(o.limit)||CTX_CRIT_TOKENS),ref=cur>0?cur:peak;
 const pct=Math.min(100,Math.round((ref/lim)*100)),lvl=ref>CTX_CRIT_TOKENS?"crit":(ref>CTX_WARN_TOKENS?"warn":"ok"),w=el("div","ctx-gauge"),h=el("div","ctx-gauge-head");
-_ap(h,el("span",null,(o.label||"Contexte")+" : "+fmtTokens(cur)+(peak>cur?" (pic "+fmtTokens(peak)+")":"")),lvl==="crit"?makeBadge("Critique >200k","crit"):(lvl==="warn"?makeBadge("Alerte >128k","warn"):el("span","mono",fmtPct(pct))));
+_ap(h,el("span",null,(o.label||"Contexte")+" : "+fmtTokens(cur)+(peak>cur?" (pic "+fmtTokens(peak)+")":"")),lvl==="crit"?makeChip("Critique >200k","error"):(lvl==="warn"?makeChip("Alerte >128k","warn"):el("span","mono",fmtPct(pct))));
 const tr=el("div","ctx-track",null,{role:"progressbar","aria-valuenow":String(Math.round(ref)),"aria-valuemin":"0","aria-valuemax":String(lim)}),fl=el("div","ctx-fill "+lvl);
 fl.style.width=pct+"%";return _ap(w,h,_ap(tr,fl));
 }
@@ -100,11 +107,11 @@ function renderWorkspaceBreakdown(workspaces,opts){
 const o=opts||{},rows=Array.isArray(workspaces)?workspaces.slice():[],w=el("div","ws-list");
 if(!rows.length){w.appendChild(el("div","empty",o.emptyLabel||"Aucun dépôt détecté."));return w}
 const mV=(r)=>Number(r.useful_tokens||r.tokens||r.total_tokens||0),mx=Math.max(...rows.map(mV),1);
-rows.slice(0,o.limit||8).forEach((r)=>{
-const val=mV(r),pct=Math.max(val>0?4:0,Math.round((val/mx)*100)),kind=resolveWorkspaceKind(r.workspace||r.project,r.kind||r.workspace_kind),row=el("div","ws-row"),hd=el("div","ws-row-head"),lt=el("div","ws-name-wrap");
+rows.slice(0,o.limit||8).forEach((r,idx)=>{
+const val=mV(r),pct=Math.max(val>0?4:0,Math.round((val/mx)*100)),row=el("div","ws-row"),hd=el("div","ws-row-head"),lt=el("div","ws-name-wrap");
 const cnt=r.agents_count!=null?(r.agents_count+" agent(s)"):(r.sessions!=null?(r.sessions+(r.share_pct!=null?" sess.":" session(s)")):"");
-_ap(lt,el("span","mono",String(r.workspace||r.project||"workspace")),renderWorkspaceKindBadge(kind));
-const tr=el("div","ws-bar-track"),fl=el("div","ws-bar-fill");fl.style.width=pct+"%";fl.style.backgroundColor=kind==="atelier"?"var(--g-atelier)":"var(--g-code)";
+lt.appendChild(el("span","mono",String(r.workspace||r.project||"workspace")));
+const tr=el("div","ws-bar-track"),fl=el("div","ws-bar-fill");fl.style.width=pct+"%";fl.style.backgroundColor=idx===0?"var(--g-accent)":"var(--g-fg-sec)";
 w.appendChild(_ap(row,_ap(hd,lt,el("span","mono num",fmtTokens(val)+(r.share_pct!=null?" ("+fmtPct(r.share_pct)+")":"")+(cnt?" · "+cnt:""))),_ap(tr,fl)));
 });
 return w;
@@ -121,8 +128,8 @@ function renderMetricKpiCard(lbl,val,sub,toneOrOpts){
 const o=typeof toneOrOpts==="string"?{tone:toneOrOpts}:(toneOrOpts||{}),c=el("div","kpi-card"+(o.tone?" "+o.tone:"")),top=el("div","kpi-top");
 top.appendChild(el("div","kpi-lbl",lbl));
 const bs=(Array.isArray(o.badges)?o.badges:[o.badge,o.badge2]).filter((b)=>b&&b.label);
-if(bs.length===1)top.appendChild(makeBadge(bs[0].label,bs[0].tone||""));
-else if(bs.length>1){const bw=el("div","pill-list");bs.forEach((b)=>bw.appendChild(makeBadge(b.label,b.tone||"")));top.appendChild(bw)}
+if(bs.length===1)top.appendChild(makeChip(bs[0].label,bs[0].tone||""));
+else if(bs.length>1){const bw=el("div","pill-list");bs.forEach((b)=>bw.appendChild(makeChip(b.label,b.tone||"")));top.appendChild(bw)}
 c.appendChild(top);
 const mid=el("div","kpi-top");mid.appendChild(el("div","kpi-val num",val));
 if(Array.isArray(o.series)&&o.series.length>=2){const sp=renderSparkline(o.series,{label:lbl,color:o.seriesColor});if(sp)mid.appendChild(sp)}
@@ -131,7 +138,7 @@ c.appendChild(mid);if(sub)c.appendChild(el("div","kpi-sub",sub));if(o.sub2)c.app
 function renderAbCompareRow(lbl,va,vb,mx,fmtFn,opts){
 const o=opts||{},row=el("div","ab-row"),hd=el("div","ws-row-head"),right=el("div","actions-row");
 const d=va>0?Math.round(((vb-va)/va)*100):(vb>0?100:0),dGood=o.higherGood?(d>=0):(d<=0),col=o.color||"var(--g-accent)";
-_ap(right,el("span","mono num","A: "+fmtFn(va)),el("span","mono num","B: "+fmtFn(vb)),el("span","badge mono "+(dGood?"ok":"warn"),(d>0?"+":"")+d+"%"));
+_ap(right,el("span","mono num","A: "+fmtFn(va)),el("span","mono num","B: "+fmtFn(vb)),makeChip((d>0?"+":"")+d+"%",dGood?"ok":"warn",true));
 _ap(row,_ap(hd,el("span","agent-role",lbl),right));
 [["A",va,"a"],["B",vb,"b"]].forEach(([tag,v,cls])=>{
 const ln=el("div","ab-line"),tr=el("div","ab-track"),fl=el("div","ab-fill "+cls);
@@ -178,17 +185,34 @@ return{hasFilter,directMatch,keepKeys};
 function renderTimelineBar(ag,spanInfo){
 const info=spanInfo||{hasTimeline:false,minMs:NaN,spanMs:0,maxDur:1},err=Number(ag&&_pick(ag.error_steps,ag.error_count))||0;
 const st=_lc((ag&&ag.status)||(ag&&ag.clean_termination===false?(err>0?"error":"interrupted"):"done")),dur=_agDur(ag||{});
+const rawSpans=Array.isArray(ag&&ag.active_spans)?ag.active_spans.filter((p)=>Array.isArray(p)&&p.length>=2&&isFinite(Number(p[0]))&&isFinite(Number(p[1]))):[];
+const dTxt=fmtDuration(dur),mTxt=_wallStr(dur,ag&&ag.lifespan_s);
+const tr=el("div","gantt-track g-gantt-track"),bars=[];
+if(rawSpans.length){
+const spanS=(info.hasTimeline&&info.spanMs>0)?(info.spanMs/1e3):Math.max(info.maxDur||1,...rawSpans.map((p)=>Math.max(Number(p[0]),Number(p[1]))),1);
+rawSpans.forEach((p)=>{
+const s0=Math.max(0,Number(p[0])),e0=Math.max(s0,Number(p[1]));
+const l=Math.max(0,Math.min(97,(s0/spanS)*100)),w=Math.max(2,Math.min(100-l,((e0-s0)/spanS)*100));
+bars.push({l,w});
+});
+if(bars.length>1){
+const minL=Math.min(...bars.map((b)=>b.l)),maxR=Math.max(...bars.map((b)=>b.l+b.w));
+const life=el("div","g-gantt-lifespan");life.style.left=minL.toFixed(1)+"%";life.style.width=Math.max(2,maxR-minL).toFixed(1)+"%";tr.appendChild(life);
+}
+bars.forEach((bx)=>{const b=el("div","gantt-bar g-gantt-bar "+st);b.style.left=bx.l.toFixed(1)+"%";b.style.width=bx.w.toFixed(1)+"%";tr.appendChild(b)});
+}else{
 let l=0,w=6;const s=ag&&ag.startMs!=null?ag.startMs:_pMs(ag&&ag.started_at);
 if(info.hasTimeline&&isFinite(s)){
 let e=ag&&ag.endMs!=null?ag.endMs:_pMs(ag.last_ts||ag.ended_at);if(!isFinite(e)||e<s)e=s+dur*1e3;
 l=Math.max(0,Math.min(95,((s-info.minMs)/info.spanMs)*100));w=Math.max(3,Math.min(100-l,((e-s)/info.spanMs)*100));
 }else w=dur>0?Math.max(5,Math.min(100,Math.round((dur/(info.maxDur||1))*100))):4;
-const dTxt=fmtDuration(dur),mTxt=_wallStr(dur,ag&&ag.lifespan_s);
-const wrap=el("div","gantt-mini",null,{title:"Actif : "+dTxt+(mTxt?" · Mural : "+mTxt:"")}),tr=el("div","gantt-track"),b=el("div","gantt-bar "+st);
-b.style.left=l.toFixed(1)+"%";b.style.width=w.toFixed(1)+"%";return _ap(wrap,_ap(tr,b),el("div","gantt-time",dTxt));
+const b=el("div","gantt-bar g-gantt-bar "+st);b.style.left=l.toFixed(1)+"%";b.style.width=w.toFixed(1)+"%";tr.appendChild(b);
+}
+const tip="Actif : "+dTxt+(mTxt?" · Mural : "+mTxt:"")+(bars.length>1?" ("+bars.length+" créneaux)":"");
+return _ap(el("div","gantt-mini",null,{title:tip}),tr,el("div","gantt-time",dTxt));
 }
 function renderAgentTree(agents,opts){
-const o=opts||{},tree=o.tree||buildAgentHierarchy(agents,o),wrap=el("div","tree-wrap");
+const o=opts||{},tree=o.tree||buildAgentHierarchy(agents,o),wrap=el("div","tree-wrap",null,{role:"tree"});
 if(!tree.roots.length){wrap.appendChild(el("div","empty",o.emptyLabel||"Aucun agent détecté."));return wrap}
 const flt=o.filter||filterAgentHierarchy(tree,o.phaseFilter,o.searchQuery);
 if(!flt.keepKeys.size){wrap.appendChild(el("div","empty","Aucun agent trouvé."));return wrap}
@@ -199,18 +223,19 @@ const ag=n.ag,err=Number(_pick(ag.error_count,ag.error_steps))||0,st=_lc(ag.stat
 const isSel=selId===n.key||(ag.id&&selId===String(ag.id))||(_cid(ag)&&selId===_cid(ag));
 const visKids=n.children.filter((c)=>flt.keepKeys.has(c.key)),collapsed=visKids.length>0&&isCol(n.key)&&!flt.hasFilter;
 const isDim=flt.hasFilter&&!flt.directMatch.has(n.key),branch=el("div",isRoot?"tree-root":"tree-branch"),item=el("div","tree-item");
-if(visKids.length){
-const tog=el("button","tree-toggle",collapsed?"▸":"▾",{type:"button","data-action":togAct,"data-agent-id":n.key,"aria-expanded":collapsed?"false":"true",title:collapsed?"Déplier":"Replier"});
-if(typeof o.onToggle==="function")tog.addEventListener("click",(ev)=>{if(ev&&ev.stopPropagation)ev.stopPropagation();o.onToggle(n.key)});
-item.appendChild(tog);
-}
-const row=el("div","tree-row status-"+st+" depth-"+Math.min(n.depth,4)+(isSel?" selected":"")+(isDim?" dimmed":""),null,{"data-action":selAct,"data-agent-id":n.key,role:"button",tabindex:"0","aria-pressed":isSel?"true":"false"});
+const rowAttrs=Object.assign({"data-action":selAct,"data-agent-id":n.key,role:"treeitem",tabindex:"0","aria-selected":isSel?"true":"false"},visKids.length?{"aria-expanded":collapsed?"false":"true"}:{});
+const row=el("div","tree-row status-"+st+" depth-"+Math.min(n.depth,4)+(isSel?" selected":"")+(isDim?" dimmed":""),null,rowAttrs);
 if(typeof o.onSelect==="function"){
 row.addEventListener("click",()=>o.onSelect(ag,n.key));
 row.addEventListener("keydown",(ev)=>{if(ev&&(ev.key==="Enter"||ev.key===" "||ev.key==="Spacebar")){if(ev.preventDefault)ev.preventDefault();o.onSelect(ag,n.key)}});
 }
 const ind=el("div","tree-indent"),main=el("div","tree-main"),head=el("div","tree-head"),mod=resolveAgentModel(ag),hidCnt=collapsed?countDesc(n):0;
-_ap(head,el("span","agent-role",String(ag.role||ag.name||ag.id||"Agent")),mod?el("span","badge badge-model",shortModelName(mod),{title:mod}):null,st!=="done"?renderStatusBadge(st):null,renderSourceBadge(ag.source||(n.depth===0?"root":"")),hidCnt>0?el("span","badge tree-count","+"+hidCnt,{title:hidCnt+" sous-agent(s) replié(s)"}):null,err>0?makeBadge(err+" err","error"):null);
+let chev;
+if(visKids.length){
+chev=el("button","tree-toggle",collapsed?"▸":"▾",{type:"button","data-action":togAct,"data-agent-id":n.key,"aria-expanded":collapsed?"false":"true","aria-label":collapsed?"Déplier":"Replier",title:collapsed?"Déplier":"Replier"});
+if(typeof o.onToggle==="function")chev.addEventListener("click",(ev)=>{if(ev&&ev.stopPropagation)ev.stopPropagation();o.onToggle(n.key)});
+}else chev=el("span","tree-chev-gap",null,{"aria-hidden":"true"});
+_ap(head,chev,el("span","tree-dot "+st),el("span","agent-role",String(ag.role||ag.name||ag.id||"Agent")),renderSourceBadge(ag.source||(n.depth===0?"root":"")),mod?el("span","g-chip mono badge-model",shortModelName(mod),{title:mod}):null,st!=="done"?renderStatusBadge(st):null,hidCnt>0?el("span","g-chip mono tree-count","+"+hidCnt,{title:hidCnt+" sous-agent(s) replié(s)"}):null,err>0?makeChip(err+" err","error"):null);
 const meta=el("div","tree-meta"),useful=Number(ag.useful_tokens||0)||((Number(ag.input_tokens)||0)+(Number(ag.output_tokens)||0)),ctx=Number(ag.context_tokens||ag.max_context_tokens||0);
 _ap(meta,ag.phase?el("span","mono",String(ag.phase)):null,ag.workspace?el("span","mono",String(ag.workspace)):null,useful>0?el("span","mono num",fmtTokens(useful)+" utiles"):null,ctx>0?el("span","mono num","Contexte "+fmtTokens(ctx)):null,el("span","mono num",fmtInt(ag.llm_calls||0)+" LLM · "+fmtInt(resolveAgentToolCalls(ag))+" outils"),ag.task_title?el("span","preview-text",String(ag.task_title)):null);
 _ap(row,_ap(ind,_ap(main,head,meta)),renderTimelineBar({...ag,startMs:n.startMs,endMs:n.endMs},tree));

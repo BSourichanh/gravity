@@ -12,9 +12,9 @@ const d=Math.max(0,Number(m[1])||0),t=Math.max(0,Number(m[2])||0);return{done:d,
 function _aggregateLiveWorkspaces(agents){
 const map=new Map();
 (Array.isArray(agents)?agents:[]).forEach((ag)=>{
-if(!ag)return;const ws=String(ag.workspace||"workspace"),kind=resolveWorkspaceKind(ws,ag.workspace_kind),k=ws+"::"+kind;
-const cur=map.get(k)||{workspace:ws,kind,useful_tokens:0,cache_read_tokens:0,agents_count:0};
-cur.useful_tokens+=Number(ag.useful_tokens)||0;cur.cache_read_tokens+=Number(ag.cache_read_tokens)||0;cur.agents_count+=1;map.set(k,cur);
+if(!ag)return;const ws=String(ag.workspace||"workspace");
+const cur=map.get(ws)||{workspace:ws,useful_tokens:0,cache_read_tokens:0,agents_count:0};
+cur.useful_tokens+=Number(ag.useful_tokens)||0;cur.cache_read_tokens+=Number(ag.cache_read_tokens)||0;cur.agents_count+=1;map.set(ws,cur);
 });
 return Array.from(map.values()).sort((a,b)=>(b.useful_tokens-a.useful_tokens)||a.workspace.localeCompare(b.workspace));
 }
@@ -36,13 +36,13 @@ return _ap(p,grid,totTok>0?strip:null);
 function _renderContActivities(raw,cur,sel,hp,o){
 o=o||{};const list=(Array.isArray(raw)&&raw.length)?raw:DEFAULT_PHASES,p=hp||_sec(),hd=hp?_ar():_ph(),lt=hp?hd:_ar();
 if(!hp){lt.appendChild(_pt(o.title||"Activité continue"));p.appendChild(_ap(hd,lt))}else p.appendChild(hd);
-_ap(lt,makeBadge("Session continue","info"),sel?_vb((hp?"Activité : ":"Filtre : ")+sel+" ×","filter-live-phase",{"data-phase":""},"active"):null);
+_ap(lt,makeChip("Session continue","accent"),sel?_vb((hp?"Activité : ":"Filtre : ")+sel+" ×","filter-live-phase",{"data-phase":""},"active"):null);
 const tD=list.reduce((s,x)=>s+(Number(_pick(x.duration_s,x.active_s))||0),0),tT=list.reduce((s,x)=>s+(Number(_pick(x.useful_tokens,x.tokens))||0),0),bx=el("div","ws-list act-list");
 list.forEach((ph,i)=>{
 const id=String(ph.id||""),d=Math.max(0,Number(_pick(ph.duration_s,ph.active_s))||0),t=Math.max(0,Number(_pick(ph.useful_tokens,ph.tokens))||0);
 const pD=ph.pct_duration!=null?ph.pct_duration:(ph.active_share_pct!=null?ph.active_share_pct:(tD?d/tD*100:0)),pT=ph.pct_tokens!=null?ph.pct_tokens:(ph.tokens_share_pct!=null?ph.tokens_share_pct:(tT?t/tT*100:0));
 const isS=sel&&sel===id,r=el("div","ws-row act-row"+(isS?" selected":""),null,o.ro?null:{"data-action":"filter-live-phase","data-phase":id,role:"button",tabindex:"0","aria-pressed":isS?"true":"false"}),rh=el("div","ws-row-head"),rl=el("div","ws-name-wrap"),bs=el("div","act-bars");
-_ap(rl,el("span","phase-lbl",String(ph.label||id)),(!o.ro&&id===cur)?makeBadge("En cours","info"):null);
+_ap(rl,el("span","phase-lbl",String(ph.label||id)),(!o.ro&&id===cur)?makeChip("En cours","accent"):null);
 [[pD,"var(--g-c"+((i%4)+1)+")","Durée : "],[pT,"var(--g-c3)","Tokens : "]].forEach(([pc,cl,pf])=>{
 const tr=el("div","ws-bar-track",null,{title:pf+fmtPct(pc)}),fl=el("div","ws-bar-fill");fl.style.width=(pc>0?Math.max(3,Math.min(100,Math.round(pc))):0)+"%";fl.style.backgroundColor=cl;bs.appendChild(_ap(tr,fl));
 });
@@ -100,7 +100,7 @@ if(left){if(ui.selectedSessionId&&!rBtn)left.appendChild(_makeResetBtn(h));else 
 const qInp=_findTreeId(tb,"g-live-q");
 if(qInp&&(typeof document==="undefined"||document.activeElement!==qInp))qInp.value=ui.searchQuery||"";
 const refTs=(selObj&&(selObj.session_last_ts||selObj.last_ts))||ui.lastUpdatedAt||"",fr=_findTreeId(tb,"g-live-fresh");
-if(fr){fr.className="badge "+(isArchSel?"info":(ui.paused?"warn":"ok"));fr.textContent=isArchSel?"Archivée (pause)":(ui.paused?"En pause":("Fraîcheur : "+fmtRelativeTime(refTs)));fr.setAttribute("data-ts",String(refTs));fr.setAttribute("data-paused",(ui.paused||isArchSel)?"1":"0");fr.setAttribute("data-archive",isArchSel?"1":"0")}
+if(fr){fr.className="g-chip "+(isArchSel?"accent":(ui.paused?"warn":"ok"));fr.textContent=isArchSel?"Archivée (pause)":(ui.paused?"En pause":("Fraîcheur : "+fmtRelativeTime(refTs)));fr.setAttribute("data-ts",String(refTs));fr.setAttribute("data-paused",(ui.paused||isArchSel)?"1":"0");fr.setAttribute("data-archive",isArchSel?"1":"0")}
 const pb=_findTreeId(tb,"g-live-pause");
 if(pb){pb.className="btn btn-sm"+(ui.paused?" active":"");pb.textContent=ui.paused?"Reprendre":"Pause";pb.setAttribute("aria-pressed",ui.paused?"true":"false");pb.disabled=isArchSel}
 const aBtn=_findTreeId(tb,"g-live-action"),meta=_findTreeId(tb,"g-live-meta");
@@ -121,10 +121,10 @@ clearNode(meta);
 if(!live||!live.available||!selObj){meta.style.display="none"}
 else{
 meta.style.display="";
-const isArchOnly=Boolean(selObj.archive_only),isArch=Boolean(selObj.archived||isArchOnly),cid8=_cid(selObj).slice(0,8);
-_ap(meta,el("span","panel-title",String(selObj.label||selObj.swarm_title||selObj.goal_title||"Session active")),renderWorkspaceKindBadge(selObj.workspace_kind),selObj.project?_vb(String(selObj.project),"nav-history",{"data-project":String(selObj.project)}):null);
-if(isArch)_ap(meta,makeBadge("Archive RO","info"),isArchOnly?makeBadge("Archive seule",""):null,selObj.recorded?makeBadge("Enregistrée · #"+cid8,""):null);
-else _ap(meta,makeBadge(selObj.captured?("Session unifiée · #"+cid8):(selObj.recorded?("Enregistrée · #"+cid8):"Non enregistrée"),(selObj.captured||selObj.recorded)?"ok":"warn"),selObj.captured?makeBadge("Auto-clôture active","info"):null);
+const isArchOnly=Boolean(selObj.archive_only),isArch=Boolean(selObj.archived||isArchOnly),cid8=_cid(selObj).slice(0,8),isCont=_lc((live&&live.session_mode)||(selObj&&selObj.session_mode)||(live&&live.summary&&live.summary.session_mode)||"cycle")==="continuous";
+_ap(meta,el("span","panel-title",String(selObj.label||selObj.swarm_title||selObj.goal_title||"Session active")),makeChip(isCont?"Continu":"Cycle 4 phases",""),selObj.project?_vb(String(selObj.project),"nav-history",{"data-project":String(selObj.project)}):null);
+if(isArch)_ap(meta,makeChip("Archive RO","accent"),isArchOnly?makeChip("Archive seule",""):null,selObj.recorded?makeChip("Enregistrée · #"+cid8,""):null);
+else _ap(meta,makeChip(selObj.captured?("Session unifiée · #"+cid8):(selObj.recorded?("Enregistrée · #"+cid8):"Non enregistrée"),(selObj.captured||selObj.recorded)?"ok":"warn"),selObj.captured?makeChip("Auto-clôture active","accent"):null);
 }
 }
 }
@@ -137,14 +137,14 @@ _ap(sw,qInp,el("span","kbd-hint","/"));
 const pBtn=_vb("Pause","toggle-live-pause",{id:"g-live-pause","aria-pressed":"false"}),aBtn=_vb("Enregistrer","live-metrics-action",{id:"g-live-action"},"btn-primary");
 if(typeof h.onTogglePause==="function")pBtn.addEventListener("click",()=>h.onTogglePause());
 if(typeof h.onCaptureAction==="function")aBtn.addEventListener("click",()=>h.onCaptureAction(aBtn.getAttribute("data-metrics-action")||"record",aBtn.getAttribute("data-cid")||""));
-_ap(right,sw,el("span","badge ok","",{id:"g-live-fresh","data-freshness":"1"}),pBtn,aBtn);
+_ap(right,sw,el("span","g-chip ok","",{id:"g-live-fresh","data-freshness":"1"}),pBtn,aBtn);
 _ap(p,_ap(row,left,right),el("div","session-meta",null,{id:"g-live-meta"}));
 _syncLiveToolbar(p,live,ui,h);return p;
 }
 function _renderLiveWorkflowBlock(wf){
 if(!wf||!wf.available)return null;const stLow=_lc(wf.stage||"idle").trim()||"idle",isAct=wf.is_active!==undefined?Boolean(wf.is_active):(stLow!=="idle"),gOn=String(wf.guard_status||"ON").toUpperCase();
 const p=el("section",isAct?"panel":"panel wf-idle-bar"),head=_ph(),bg=_ar();
-_ap(bg,makeBadge("Étape : "+String(wf.stage||"idle"),isAct?"info":""),makeBadge(String(wf.preset_profile||"standard")+" · "+String(wf.mode||"evo"),""),makeBadge("Garde : "+gOn,gOn==="ON"?"ok":"warn"));
+_ap(bg,makeChip("Étape : "+String(wf.stage||"idle"),isAct?"accent":""),makeChip(String(wf.preset_profile||"standard")+" · "+String(wf.mode||"evo"),""),makeChip("Garde : "+gOn,gOn==="ON"?"ok":"warn"));
 _ap(p,_ap(head,_pt(isAct?"Progression du workflow":"Statut Workflow"),bg));if(!isAct)return p;
 const pd=(wf.progress_detail&&typeof wf.progress_detail==="object")?wf.progress_detail:null,prog=_parseWorkflowProgress(wf.progress,pd),bw=el("div","wf-bar"),bh=el("div","ctx-gauge-head");
 _ap(bh,el("span",null,"Avancement : "+String(wf.progress||(pd&&pd.label)||"0/0")),el("span","mono",fmtPct(prog.pct)));
@@ -155,15 +155,15 @@ const waves=Array.isArray(rawW)?rawW:(rawW&&typeof rawW==="object"?Object.values
 if(waves.length||tasks.length){
 const wp=el("div","pill-list"),doneRe=/^(done|completed|complete|passed|ok|closed|finished)$/i;
 waves.slice(0,6).forEach((w,i)=>{
-if(!w||typeof w!=="object"){wp.appendChild(makeBadge("Vague "+(i+1)+" : "+String(w||""),""));return}
+if(!w||typeof w!=="object"){wp.appendChild(makeChip("Vague "+(i+1)+" : "+String(w||""),""));return}
 const nm=String(w.name||w.id||w.wave||("V"+(i+1))),st=_lc(w.status),ratio=(typeof w.done==="number"&&typeof w.total==="number")?(" "+w.done+"/"+w.total):"";
-wp.appendChild(makeBadge(nm+ratio+(st&&!ratio?" : "+st:""),(w.done===true||doneRe.test(st))?"ok":((st==="running"||st==="active"||st==="in_progress")?"info":((st==="error"||st==="failed")?"error":""))));
+wp.appendChild(makeChip(nm+ratio+(st&&!ratio?" : "+st:""),(w.done===true||doneRe.test(st))?"ok":((st==="running"||st==="active"||st==="in_progress")?"accent":((st==="error"||st==="failed")?"error":""))));
 });
-if(tasks.length){const td=tasks.filter((t)=>t===true||(typeof t==="string"&&doneRe.test(t.trim()))||(t&&typeof t==="object"&&(t.done===true||doneRe.test(String(t.status||"").trim())))).length;wp.appendChild(makeBadge(td+"/"+tasks.length+" tâche(s)",td===tasks.length?"ok":"info"))}
+if(tasks.length){const td=tasks.filter((t)=>t===true||(typeof t==="string"&&doneRe.test(t.trim()))||(t&&typeof t==="object"&&(t.done===true||doneRe.test(String(t.status||"").trim())))).length;wp.appendChild(makeChip(td+"/"+tasks.length+" tâche(s)",td===tasks.length?"ok":"accent"))}
 p.appendChild(wp);
 }
 const nodes=wf.nodes||{},keys=Object.keys(nodes);
-if(keys.length){const pills=el("div","pill-list");keys.forEach((r)=>{const st=_lc(nodes[r]||"idle");pills.appendChild(makeBadge(r+" : "+(nodes[r]||"idle"),(st==="running"||st==="active")?"ok":((st==="error"||st==="failed")?"error":(st==="done"?"info":""))))});p.appendChild(pills)}
+if(keys.length){const pills=el("div","pill-list");keys.forEach((r)=>{const st=_lc(nodes[r]||"idle");pills.appendChild(makeChip(r+" : "+(nodes[r]||"idle"),(st==="running"||st==="active")?"ok":((st==="error"||st==="failed")?"error":(st==="done"?"accent":""))))});p.appendChild(pills)}
 if(wf.suggested_profile&&wf.suggested_profile!==wf.preset_profile)p.appendChild(el("div","notice info","Profil suggéré : "+wf.suggested_profile));
 return p;
 }
@@ -185,7 +185,7 @@ const list=Array.isArray(events)?events:[];if(!list.length)return _emp(emptyMsg|
 const w=el("div","inspector-events");
 list.forEach((ev)=>{
 const r=el("div","event-row"),k=String(ev.kind||"tool");
-_ap(r,el("span","mono",fmtTimeHms(ev.ts)),makeBadge(k==="board"?"Board":(k==="error"?"Erreur":"Outil"),k==="board"?"atelier":(k==="error"?"error":"info")),el("span","pill",String(ev.agent_id||"agent")),el("strong",null,String(ev.name||"")),ev.detail?el("span","preview-text",String(ev.detail)):null);
+_ap(r,el("span","mono",fmtTimeHms(ev.ts)),makeChip(k==="board"?"Board":(k==="error"?"Erreur":"Outil"),k==="board"?"accent":(k==="error"?"error":"")),el("span","pill",String(ev.agent_id||"agent")),el("strong",null,String(ev.name||"")),ev.detail?el("span","preview-text",String(ev.detail)):null);
 w.appendChild(r);
 });
 return w;
@@ -194,16 +194,16 @@ function _renderLiveInspector(agents,ag,allEvents,idMap,h,ui,opts){
 const inSlide=Boolean((opts&&opts.inSlideOver)||(ui&&ui.inSlideOver)),pane=el("aside",inSlide?"inspector-flat":"inspector-pane",null,{id:"g-live-inspector"}),evList=Array.isArray(allEvents)?allEvents:[],evKind=(ui&&ui.eventFilter)||"";
 if(!ag){
 const shown=_filterLiveEvents(evList,evKind),head=_ph();
-_ap(head,_pt("Activité récente ("+shown.length+(shown.length!==evList.length?" / "+evList.length:"")+")"),makeBadge(evList.length+" év.","info"));
+_ap(head,_pt("Activité récente ("+shown.length+(shown.length!==evList.length?" / "+evList.length:"")+")"),makeChip(evList.length+" év.","accent"));
 return _ap(pane,head,_renderEventFilterBar(evKind,h),_renderEventFeed(shown,"Aucun appel d'outil ni message de board récent."));
 }
 const head=_ph(),tw=_ar(),gBtn=_vb("Flux global","live-clear-agent");
-_ap(tw,_pt(String(ag.role||ag.id||"Agent")),renderStatusBadge(ag.status||"done"),renderSourceBadge(ag.source||(Number(ag.depth)===0?"root":"")),renderWorkspaceKindBadge(ag.workspace_kind));
+_ap(tw,_pt(String(ag.role||ag.id||"Agent")),renderStatusBadge(ag.status||"done"),renderSourceBadge(ag.source||(Number(ag.depth)===0?"root":"")));
 if(typeof h.onClearAgent==="function")gBtn.addEventListener("click",()=>h.onClearAgent());
 const err=Number(_pick(ag.error_count,ag.error_steps))||0;
 _ap(pane,_ap(head,tw,gBtn),renderFiliationLabel(ag,idMap),ag.task_title?el("div","agent-task",String(ag.task_title)):null,ag.last_tool?el("div","mono","Dernier outil : "+String(ag.last_tool)):null,renderContextGauge(ag.context_tokens||0,ag.max_context_tokens||0,{label:"Contexte"}),_kvList([["Modèle",resolveAgentModel(ag)||"inconnu"],["Phase",String(ag.phase||"—")],["Dépôt",String(ag.workspace||"workspace")],["LLM / Outils",fmtInt(ag.llm_calls||0)+" / "+fmtInt(resolveAgentToolCalls(ag))],["Tokens utiles",fmtTokens(ag.useful_tokens||0)+" · Cache "+fmtPct(ag.cache_hit_pct||0)],["Durée / Erreurs",fmtDurPair(_agDur(ag),ag.lifespan_s)+" · "+fmtInt(err)+" erreur(s)"]]));
 const agIds=new Set([ag.id,_cid(ag)].filter(Boolean).map(String)),filtered=evList.filter((ev)=>ev&&agIds.has(String(ev.agent_id||""))),shown=_filterLiveEvents(filtered,evKind),evHead=_ph(),evErr=filtered.filter((e)=>e.kind==="error").length;
-_ap(evHead,_pt("Événements de l'agent ("+shown.length+(shown.length!==filtered.length?" / "+filtered.length:"")+")"),evErr>0?makeBadge(evErr+" erreur(s)","error"):null,_renderEventFilterBar(evKind,h));
+_ap(evHead,_pt("Événements de l'agent ("+shown.length+(shown.length!==filtered.length?" / "+filtered.length:"")+")"),evErr>0?makeChip(evErr+" erreur(s)","error"):null,_renderEventFilterBar(evKind,h));
 return _ap(pane,evHead,_renderEventFeed(shown,"Aucun événement récent pour cet agent."));
 }
 function _renderDiaulosPanel(d){
@@ -211,14 +211,15 @@ if(!d||typeof d!=="object")return null;
 const tot=Number(d.peer_turns_total||0),avail=Boolean(d.available);
 if(!avail&&tot<=0)return null;
 const p=el("section","panel wf-idle-bar",null,{id:"g-live-diaulos"}),hd=_ph(),lt=_ar(),rt=_ar(),peers=Array.isArray(d.peers)?d.peers:[],pendL=Array.isArray(d.pending_peers)?d.pending_peers:[],pendSet=new Set(pendL.map(String));
-_ap(lt,_pt("Pairs Diaulos"),d.pending_reply?makeBadge("Réponse attendue"+(pendL.length?" ("+pendL.length+")":""),"warn"):null);
+_ap(lt,_pt("Pairs Diaulos"),d.pending_reply?makeChip("Réponse attendue"+(pendL.length?" ("+pendL.length+")":""),"warn"):null);
 _ap(p,_ap(hd,lt,_ap(rt,el("span","mono num","Humain : "+fmtInt(d.user_turns||0)+" · Pairs : "+fmtInt(tot)+" ("+fmtInt(d.peer_turns_in||0)+" in / "+fmtInt(d.peer_turns_out||0)+" out)"))));
 if(peers.length){
 const list=el("div","pill-list");
 peers.slice(0,12).forEach((pr)=>{
 if(!pr||!pr.address)return;
 const addr=String(pr.address),inC=Number(pr.in_count||0),outC=Number(pr.out_count||0),pCnt=Number(pr.pending_count||0),isP=Boolean(pr.pending_reply)||pendSet.has(addr)||pCnt>0;
-list.appendChild(el("span","badge"+(isP?" warn":(pr.live?" ok":"")),addr+(pr.kind==="remote"?" [distant]":"")+" · "+inC+" in / "+outC+" out"+(pCnt>0?" · "+pCnt+" en att.":""),{title:(pr.workspace?pr.workspace+" · ":"")+(pr.live?"actif":"hors ligne")}));
+const pChip=makeChip(addr+(pr.kind==="remote"?" [distant]":"")+" · "+inC+" in / "+outC+" out"+(pCnt>0?" · "+pCnt+" en att.":""),isP?"warn":(pr.live?"ok":""));
+pChip.setAttribute("title",(pr.workspace?pr.workspace+" · ":"")+(pr.live?"actif":"hors ligne"));list.appendChild(pChip);
 });
 p.appendChild(list);
 }else if(avail)p.appendChild(el("div","kpi-sub","Aucun pair actif détecté."));
@@ -288,6 +289,6 @@ if(ui.compact)body.appendChild(tp);
 else body.appendChild(_ap(el("div","split-tree master-detail"),tp,_renderLiveInspector(agents,selAgent,live.recent_events||[],treeObj.idMap,h,ui)));
 const fold=el("details","fold-panel",null,{id:"g-live-breakdown"}),fSum=el("summary","fold-summary"),fBody=el("div","fold-body");if(ui.breakdownOpen)fold.open=true;
 _ap(fBody,renderStackedBars([{label:"Tokens utiles",value:uT,color:"var(--g-c1)"},{label:"Cache lu",value:cT,color:"var(--g-c3)"},{label:"Raisonnement (est.)",value:sum.thinking_est_tokens||0,color:"var(--g-c2)"}],{title:"Volume tokens session"}),renderWorkspaceBreakdown(_aggregateLiveWorkspaces(agents)));
-body.appendChild(_ap(fold,_ap(fSum,el("span",null,"Répartition technique & dépôts"),el("span","mono","Atelier vs Code")),fBody));
+body.appendChild(_ap(fold,_ap(fSum,el("span",null,"Répartition technique & dépôts"),el("span","mono","Tokens & dépôts")),fBody));
 }
 """

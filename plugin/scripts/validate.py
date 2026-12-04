@@ -56,8 +56,7 @@ UX_GUIDE_FILES: tuple[str, ...] = (
 )
 MCP_APP_URI = "ui://gravity/dashboard.html"
 MCP_APP_MIME = "text/html;profile=mcp-app"
-MCP_HTML_WARN_BYTES = 145_000
-MCP_HTML_MAX_BYTES = 150 * 1024
+MCP_HTML_WARN_BYTES = 512 * 1024
 MCP_TRAJECTORY_MAX_BYTES = 450_000
 EXPECTED_MCP_TOOLS: frozenset[str] = frozenset({
     "open_gravity_dashboard",
@@ -273,8 +272,8 @@ def _run_mcp_dry_run(root: Path, report: Report) -> None:
             if c0.get("mimeType") != MCP_APP_MIME:
                 report.error(f"MCP mimeType invalide : {c0.get('mimeType')!r}")
             html_bytes = len(html_txt.encode("utf-8"))
-            if not html_txt or html_bytes >= MCP_HTML_MAX_BYTES:
-                report.error(f"MCP HTML vide ou >= {MCP_HTML_MAX_BYTES} o ({html_bytes}).")
+            if not html_txt.strip():
+                report.error("MCP HTML vide.")
             elif html_bytes > MCP_HTML_WARN_BYTES:
                 report.warn(f"MCP HTML dépasse le budget recommandé de {MCP_HTML_WARN_BYTES} o ({html_bytes} o).")
             for forbidden in (

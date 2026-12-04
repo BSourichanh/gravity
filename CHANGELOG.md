@@ -6,6 +6,10 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 ## [Unreleased]
 
 ### Added
+- **[TASK-UX-35] Design System `.g-chip`, garde-fou HTML `512 Ko` & Vue `Session` (`SPEC-UX-12`, `AC-3`, `AC-4`) :**
+  - `plugin/scripts/validate.py` & `plugin/mcp/widget_html.py` : remplacement de `MCP_HTML_WARN_BYTES = 145_000` / `MCP_HTML_MAX_BYTES = 150 * 1024` par un seuil d'avertissement unique non bloquant `MCP_HTML_WARN_BYTES = 512 * 1024` (`512 Ko`), conservation stricte HTML non vide et garde-fous CSP/XSS.
+  - `plugin/mcp/ui/styles.py`, `plugin/mcp/ui/charts_js.py` & `plugin/mcp/ui/live_views_js.py` *(`< 600` L)* : système uniforme `.g-chip` (4 états + `--g-accent`), typographie `>= 12px`, `prefers-reduced-motion`, suppression des badges `Atelier`/`Code` et de tout prix USD dans `Session` (`renderWorkspaceKindBadge` conservé en stub temporaire W2→W3), badge mode **`Cycle 4 phases`** / **`Continu`** en topbar, arbre d'agents avec connecteurs `L` et chevron intégré (`2` lignes), et mini-Gantt multi-span (`active_spans` + `.g-gantt-lifespan`).
+  - `tests/test_validate.py` & `tests/test_ui_live_and_charts.py` : couverture seuil `512 Ko` non bloquant, `.g-chip`, connecteurs `L`, multi-span `active_spans`, badge `Cycle 4 phases`/`Continu` et zéro `Atelier`/`Code`/USD en vue `Session`.
 - **[TASK-UX-34] `active_spans` multi-span & propagation filtres `workspace`/`repo` MCP (`SPEC-UX-12`, `AC-2`, `AC-3`) :**
   - `plugin/dashboard/providers/live_phases.py` & `plugin/dashboard/providers/live_provider.py` *(`< 800` L)* : ajout de `compact_active_spans(intervals, *, origin_s, max_spans=24)` (paires relatives `[start_s, end_s]` clampées `>= 0.0`, triées, fusion des plus petits écarts au-delà de 24) et exposition de `"active_spans"` sur chaque agent dans `get_live_session_state`.
   - `plugin/dashboard/api.py`, `plugin/mcp/server.py` & `plugin/mcp/tools_schema.py` : ajout et propagation des filtres optionnels `workspace` et `repo` sur `gravity_get_metrics_state` / `get_metrics_state` (`project` et `11` outils `EXPECTED_MCP_TOOLS` préservés).
