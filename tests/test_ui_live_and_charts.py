@@ -555,7 +555,12 @@ state.metricsRepo = "all";
 state.metricsAxis = "repo";
 const bpNonEmptyBox = makeNode("div");
 renderMetricsUnifiedView(bpNonEmptyBox);
-assert(collectText(bpNonEmptyBox).includes("by-proj-server"), "Par Dépôt uses met.by_project when !isNarrowed even with non-empty records");
+assert(collectText(bpNonEmptyBox).includes("by-proj-server") && collectText(bpNonEmptyBox).includes("70,0 %"), "Par Dépôt uses met.by_project when !isNarrowed even with non-empty records");
+state.metrics.by_project = [{ project: "by-proj-avg", sessions: 3, total_tokens: 80000, useful_tokens: 16000, avg_cache_hit_rate_pct: 64.2, share_pct: 100 }];
+const bpAvgBox = makeNode("div");
+renderMetricsUnifiedView(bpAvgBox);
+const bpAvgTxt = collectText(bpAvgBox);
+assert(bpAvgTxt.includes("by-proj-avg") && bpAvgTxt.includes("64,2 %"), "Par Dépôt falls back to avg_cache_hit_rate_pct when cache_hit_rate_pct is omitted");
 const modeMap = _fallbackAnalyticsAxis([
   { session_mode: "continuous", execution_mode: "swarm", total_tokens: 10000, input_tokens: 2000, output_tokens: 1000 },
   { session_mode: "cycle", execution_mode: "single", total_tokens: 20000, input_tokens: 4000, output_tokens: 2000 }
@@ -905,7 +910,7 @@ renderMetricsUnifiedView(purgeConfBox);
 const purgeInline = findAll(purgeConfBox, (n) => n.className && n.className.includes("inline-confirm") && n.className.includes("danger"));
 assert(purgeInline.length === 1 && collectText(purgeInline[0]).includes("Confirmer purge"), "inline danger confirm rendered for selected purge scope");
 const purgeConfBtn = findAll(purgeInline[0], (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "confirm-metrics-purge" && n.attrs["data-scope"] === "workspace");
-assert(purgeConfBtn.length === 1, "confirm-metrics-purge button targets workspace scope");
+assert(purgeConfBtn.length === 1 && purgeConfBtn[0].attrs["data-workspace"] === "gravity-workshop", "confirm-metrics-purge button targets workspace scope and carries data-workspace");
 state.metricsPurgeOpen = false;
 state.metricsPurgeScope = "";
 
@@ -1242,6 +1247,13 @@ class TestUiLiveAndCharts(unittest.TestCase):
             self.assertIn(purge_tok, html)
         for removed_tok in ("À enregistrer", "Tout enregistrer", "Ignorées", "Réactiver", "g-slideover-cost-fold", "Détails coût", "_renderPendingCard", "_renderPendingBanner"):
             self.assertNotIn(removed_tok, html)
+        import mcp.widget_html as widget_html_mod
+        for min_attr in ("_minify_css", "_minify_js", "_shorten_css_vars"):
+            self.assertFalse(hasattr(widget_html_mod, min_attr), msg=f"Removed minifier helper still present: {min_attr}")
+        for min_tok in ("--v0", "_fe(", "_Oa("):
+            self.assertNotIn(min_tok, html)
+        for raw_tok in ("--g-accent", "function hydrateInitialPayload(", "function _renderAxisAnalytics("):
+            self.assertIn(raw_tok, html)
 
     def test_app_controller_and_live_view_contracts(self) -> None:
         self.assertNotIn("pollInFlight", APP_JS)
@@ -1315,7 +1327,9 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertIsNone(re.search(r"\$\s*\d", METRICS_VIEWS_JS))
         self.assertIn("g-audit-cmp-fold", METRICS_VIEWS_JS)
         self.assertIn("g-metrics-comparator", METRICS_VIEWS_JS)
-        self.assertIn("_clearMetricsSlideState", METRICS_VIEWS_JS)
+        self.assertNotIn("_clearMetricsSlideState", METRICS_VIEWS_JS)
+        self.assertNotIn('document.addEventListener("click"', METRICS_VIEWS_JS)
+        self.assertNotIn('document.addEventListener("keydown"', METRICS_VIEWS_JS)
         self.assertIn("Reprendre en direct", METRICS_VIEWS_JS)
         self.assertIn("reopen", METRICS_VIEWS_JS)
         self.assertIn("Tours humain", METRICS_VIEWS_JS)
@@ -1411,7 +1425,7 @@ const window = {
 setTimeout(() => {
   (bWin.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: { initial_view: "live", overview: { doctor: { status: "ok" }, tabs: [{ id: "live", kind: "live", label: "Session" }] }, live: { available: false, sessions: [], selected_session: null, agents: [], recent_events: [] } } } } }));
   (bWin.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", id: 990, method: "ui/resource-teardown" } }));
-  if (!bInitOk || !bTeardownOk || !bNodes["g-live-toolbar"]) { console.error("Minified bundle smoke failed", { bInitOk, bTeardownOk, hasTb: Boolean(bNodes["g-live-toolbar"]) }); process.exit(1); }
+  if (!bInitOk || !bTeardownOk || !bNodes["g-live-toolbar"]) { console.error("Bundle smoke failed", { bInitOk, bTeardownOk, hasTb: Boolean(bNodes["g-live-toolbar"]) }); process.exit(1); }
   console.log(JSON.stringify({ smoke: true }));
   process.exit(0);
 }, 30);
@@ -1843,7 +1857,72 @@ const window = {
   if (!calls.some((c) => c.name === "gravity_get_metrics_state" && c.args.workspace === "gravity-workshop")) {
     throw new Error("hydrateInitialPayload with filters.workspace='' did not reload gravity_get_metrics_state with default_workspace");
   }
+  // Test hydrateInitialPayload with initial_workspace + initial_repo avoids redundant 2nd gravity_get_metrics_state RPC
+  state.metricsWorkspace = "";
+  state.metricsRepo = "all";
   calls.length = 0;
+  hydrateInitialPayload({
+    initial_view: "metrics",
+    initial_workspace: "saas-app",
+    initial_repo: "billing-api",
+    overview: state.overview,
+    metrics: { workspaces: ["gravity-workshop", "saas-app"], default_workspace: "gravity-workshop", filters: { workspace: "" }, repos_by_workspace: { "saas-app": ["billing-api"] }, records: [], audits: [] }
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  if (state.metricsWorkspace !== "saas-app" || state.metricsRepo !== "billing-api") {
+    throw new Error("hydrateInitialPayload did not consume initial_workspace and initial_repo");
+  }
+  if (calls.some((c) => c.name === "gravity_get_metrics_state")) {
+    throw new Error("hydrateInitialPayload with initial_workspace fired a redundant gravity_get_metrics_state RPC");
+  }
+  // Test hydrateInitialPayload with filters.workspace already populated matching default_workspace avoids redundant RPC
+  state.metricsWorkspace = "";
+  state.metricsRepo = "all";
+  calls.length = 0;
+  hydrateInitialPayload({
+    initial_view: "metrics",
+    overview: state.overview,
+    metrics: { workspaces: ["gravity-workshop", "saas-app"], default_workspace: "gravity-workshop", filters: { workspace: "gravity-workshop" }, repos_by_workspace: { "gravity-workshop": ["gravity"] }, records: [], audits: [] }
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  if (state.metricsWorkspace !== "gravity-workshop" || calls.some((c) => c.name === "gravity_get_metrics_state")) {
+    throw new Error("hydrateInitialPayload with filters.workspace matching default_workspace fired a redundant RPC");
+  }
+  // Test hydrateInitialPayload with initial_repo (unique workspace match) and empty initial_workspace/filters.workspace avoids redundant RPC
+  state.metricsWorkspace = "";
+  state.metricsRepo = "all";
+  calls.length = 0;
+  hydrateInitialPayload({
+    initial_view: "metrics",
+    initial_workspace: "",
+    initial_repo: "billing-api",
+    overview: state.overview,
+    metrics: { workspaces: ["gravity-workshop", "saas-app"], default_workspace: "gravity-workshop", filters: { workspace: "" }, repos_by_workspace: { "gravity-workshop": ["gravity"], "saas-app": ["billing-api"] }, records: [], audits: [] }
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  if (state.metricsWorkspace !== "saas-app" || state.metricsRepo !== "billing-api") {
+    throw new Error("hydrateInitialPayload with initial_repo did not align metricsWorkspace from repos_by_workspace");
+  }
+  if (calls.some((c) => c.name === "gravity_get_metrics_state")) {
+    throw new Error("hydrateInitialPayload with initial_repo (unique match) fired a redundant gravity_get_metrics_state RPC");
+  }
+  // Test hydrateInitialPayload with ambiguous/cross-workspace initial_repo keeps metricsWorkspace="" and avoids redundant RPC
+  state.metricsWorkspace = "";
+  state.metricsRepo = "all";
+  calls.length = 0;
+  hydrateInitialPayload({
+    initial_view: "metrics",
+    initial_workspace: "",
+    initial_repo: "shared-lib",
+    overview: state.overview,
+    metrics: { workspaces: ["gravity-workshop", "saas-app"], default_workspace: "gravity-workshop", filters: { workspace: "" }, repos_by_workspace: { "gravity-workshop": ["shared-lib"], "saas-app": ["shared-lib"] }, records: [], audits: [] }
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  if (state.metricsWorkspace !== "" || state.metricsRepo !== "shared-lib" || calls.some((c) => c.name === "gravity_get_metrics_state")) {
+    throw new Error("hydrateInitialPayload with cross-workspace initial_repo forced default_workspace or fired redundant RPC");
+  }
+  calls.length = 0;
+  state.metricsWorkspace = "gravity-workshop";
   state.metricsRepo = "gravity";
   await loadMetricsState(false, true);
   const mCall = calls.find((c) => c.name === "gravity_get_metrics_state");
@@ -1928,17 +2007,21 @@ const window = {
     throw new Error("ui/resource-teardown did not disconnect ResizeObserver or reply");
   }
 
-  // Test metrics slide-over cleanup on close-slideover, Escape, and select-tab
+  // Test no duplicate document click/keydown listeners & slide-over cleanup on close-slideover, Escape, and select-tab
+  if ((docListeners.click || []).length !== 1 || (docListeners.keydown || []).length !== 1) {
+    throw new Error("Expected single document click & keydown listener (no duplicate listeners in metrics_views_js)");
+  }
   state.activeTab = "metrics";
   state.sessionTarget = "s-close";
   state.sessionDetail = { found: true };
+  state.metricsPurgeOpen = true;
   state.slideOver = { title: "Close Test", render() {} };
   const closeBtn = mkNode("button");
   closeBtn.setAttribute("data-action", "close-slideover");
   closeBtn.closest = () => closeBtn;
   (docListeners.click || []).forEach((fn) => fn({ target: closeBtn }));
-  if (state.slideOver !== null || state.sessionTarget !== "" || state.sessionDetail !== null) {
-    throw new Error("close-slideover did not clear metrics sessionTarget/sessionDetail/slideOver");
+  if (state.slideOver !== null || state.sessionTarget !== "" || state.sessionDetail !== null || state.metricsPurgeOpen !== false) {
+    throw new Error("close-slideover did not clear metrics sessionTarget/sessionDetail/metricsPurgeOpen/slideOver");
   }
 
   state.auditTarget = "aud-esc.md";
@@ -1947,6 +2030,18 @@ const window = {
   (docListeners.keydown || []).forEach((fn) => fn({ key: "Escape" }));
   if (state.slideOver !== null || state.auditTarget !== "" || state.auditData !== null) {
     throw new Error("Escape did not clear metrics auditTarget/auditData/slideOver");
+  }
+
+  // In-flight openAuditReader / openSessionDetail cancelled via Escape/_clearSel resets loading and discards stale response
+  const inflightAudP = openAuditReader("aud-inflight.md");
+  if (!state.auditLoading) throw new Error("openAuditReader did not set auditLoading=true");
+  (docListeners.keydown || []).forEach((fn) => fn({ key: "Escape" }));
+  if (state.auditLoading || state.auditTarget !== "" || state.slideOver !== null) {
+    throw new Error("Escape during in-flight openAuditReader did not reset auditLoading and clear state");
+  }
+  await inflightAudP;
+  if (state.auditData !== null || state.slideOver !== null) {
+    throw new Error("Stale in-flight openAuditReader response re-populated slideOver after Escape");
   }
 
   state.sessionTarget = "s-tab";
@@ -1992,6 +2087,50 @@ const window = {
   if (!wsPurgeCall || wsPurgeCall.args.workspace !== "gravity-workshop" || wsPurgeCall.args.confirm !== true) {
     throw new Error("confirm-metrics-purge did not dispatch workspace purge with workspace and confirm=true");
   }
+
+  // Fallback when state.metricsWorkspace is empty: confirm-metrics-purge reads data-workspace / dataset.workspace
+  calls.length = 0;
+  state.metricsWorkspace = "";
+  const confDataAttrBtn = mkNode("button");
+  confDataAttrBtn.setAttribute("data-scope", "workspace");
+  confDataAttrBtn.setAttribute("data-workspace", "ws-from-attr");
+  CLICK_HANDLERS["confirm-metrics-purge"](confDataAttrBtn);
+  await new Promise((r) => setTimeout(r, 30));
+  const attrPurgeCall = calls.find((c) => c.name === "gravity_metrics_action" && c.args.action === "purge" && c.args.scope === "workspace");
+  if (!attrPurgeCall || attrPurgeCall.args.workspace !== "ws-from-attr") {
+    throw new Error("confirm-metrics-purge did not read data-workspace when state.metricsWorkspace is empty");
+  }
+  calls.length = 0;
+  state.metricsWorkspace = "";
+  const confDatasetBtn = mkNode("button");
+  confDatasetBtn.setAttribute("data-scope", "workspace");
+  confDatasetBtn.dataset.workspace = "ws-from-dataset";
+  CLICK_HANDLERS["confirm-metrics-purge"](confDatasetBtn);
+  await new Promise((r) => setTimeout(r, 30));
+  const dsPurgeCall = calls.find((c) => c.name === "gravity_metrics_action" && c.args.action === "purge" && c.args.scope === "workspace");
+  if (!dsPurgeCall || dsPurgeCall.args.workspace !== "ws-from-dataset") {
+    throw new Error("confirm-metrics-purge did not read dataset.workspace when state.metricsWorkspace is empty");
+  }
+
+  // End-to-end: render _populatePurgeSlideOver with state.metricsWorkspace="" and click the rendered confirm-metrics-purge button
+  calls.length = 0;
+  state.metricsWorkspace = "";
+  state.metrics = { workspaces: ["ws-rendered"], default_workspace: "ws-rendered", records: [{ conversation_id: "c-prg", workspace: "ws-rendered", project: "p1", total_tokens: 100 }], audits: [] };
+  state.metricsPurgeOpen = true;
+  state.metricsPurgeScope = "workspace";
+  const purgeDomBox = mkNode("div");
+  renderMetricsUnifiedView(purgeDomBox);
+  const renderedPurgeBtn = findAll(nodesById["g-slideover"], (n) => n.tagName === "BUTTON" && n.attrs && n.attrs["data-action"] === "confirm-metrics-purge" && n.attrs["data-scope"] === "workspace")[0];
+  if (!renderedPurgeBtn || renderedPurgeBtn.getAttribute("data-workspace") !== "ws-rendered") {
+    throw new Error("_populatePurgeSlideOver did not render confirm-metrics-purge button with data-workspace=ws-rendered");
+  }
+  CLICK_HANDLERS["confirm-metrics-purge"](renderedPurgeBtn);
+  await new Promise((r) => setTimeout(r, 30));
+  const e2ePurgeCall = calls.find((c) => c.name === "gravity_metrics_action" && c.args.action === "purge" && c.args.scope === "workspace");
+  if (!e2ePurgeCall || e2ePurgeCall.args.workspace !== "ws-rendered" || e2ePurgeCall.args.confirm !== true) {
+    throw new Error("Rendered confirm-metrics-purge button did not dispatch workspace=ws-rendered");
+  }
+  state.metricsWorkspace = "gravity-workshop";
 
   CLICK_HANDLERS["open-metrics-purge"]();
   const confPurgeBtn = mkNode("button");

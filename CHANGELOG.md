@@ -5,6 +5,13 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 
 ## [Unreleased]
 
+### Changed
+- **[TASK-AUD-12] HTML Dashboard brut (`widget_html.py`) & contrats UI (`SPEC-AUD-02`, `AC-6`) :**
+  - `plugin/mcp/widget_html.py` : suppression complète du minifieur CSS/JS maison (`_minify_css`, `_minify_js`, `_shorten_css_vars`, tables de tokens/identifiants et alias `_D`/`_O`/`_a`/`_fe`) ; `render_dashboard_html()` assemble directement `WIDGET_CSS` et `_JS_FRAGMENT_NAMES` bruts (`194 446` o `< 512 Ko`, `node --check` OK).
+  - `plugin/mcp/ui/metrics_views_js.py` : repli `p.cache_hit_rate_pct ?? p.avg_cache_hit_rate_pct ?? 0` dans `_renderAxisAnalytics`, attribut `data-workspace` sur `confirm-metrics-purge` et suppression des listeners `document` dupliqués et de `_clearMetricsSlideState`.
+  - `plugin/mcp/ui/app_js.py` : lecture `dataset.workspace || data-workspace || state.metricsWorkspace` sur `confirm-metrics-purge`, centralisation de la fermeture slide-over/onglets dans `_clearSel()` et consommation de `initial_workspace`/`initial_repo` dans `hydrateInitialPayload` sans 2e RPC `gravity_get_metrics_state` redondant (tout en conservant le rechargement sur `default_workspace` quand `filters.workspace === ""` sans `initial_workspace`).
+  - `tests/test_ui_live_and_charts.py` & `tests/test_mcp_server.py` : vérification HTML brut `< 512 Ko` sans minifieur, `node --check`, `avg_cache_hit_rate_pct`, purge `data-workspace`, bootstrap `initial_workspace` et unicité des listeners `document`.
+
 ### Added
 - **[TASK-AUD-10] Caches Live, `include_pending=False` SPI & Bootstrap MCP (`SPEC-AUD-02`, `AC-4`) :**
   - `plugin/dashboard/providers/live_sessions.py` : cache LRU borné verrouillé (`_GRAVITY_CMD_AFTER_CACHE`, `reset_gravity_cmd_cache`, helper `parse_gravity_user_input`) dans `transcript_has_gravity_cmd_after` indexé par `(resolved_path, st_ino, st_size, st_mtime_ns, after_step, after_epoch)`.

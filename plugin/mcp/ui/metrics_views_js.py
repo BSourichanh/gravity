@@ -21,7 +21,6 @@ function _diaInfo(r,s){
 const d=(s&&s.diaulos)||(r&&r.diaulos)||null,g=(k)=>Number(_pick(d&&d[k],s&&s[k],r&&r[k]))||0,pIn=g("peer_turns_in"),pOut=g("peer_turns_out");
 return{user_turns:g("user_turns"),in_c:pIn,out_c:pOut,total:Number((d&&d.peer_turns_total!=null?d.peer_turns_total:(pIn+pOut)))||0,pending:Boolean(d&&d.pending_reply),pending_peers:(d&&Array.isArray(d.pending_peers))?d.pending_peers:[],interruptions:Number((d&&d.bridge_interruptions)||0)||0,peers:(d&&Array.isArray(d.peers))?d.peers:[]};
 }
-const _clearMetricsSlideState=()=>Object.assign(state,{sessionTarget:"",sessionDetail:null,sessionEditOpen:false,sessionDeleteConfirm:false,pendingDeleteTarget:"",auditTarget:"",auditData:null,_auditPushed:false,metricsMenuOpen:false,metricsPurgeOpen:false,metricsPurgeScope:"",slideStack:[]});
 const _purgeScopes=(ws)=>[["workspace","Sessions de "+(ws||"ce workspace"),"Supprime uniquement les sessions du workspace actif."],["history","Historique complet","Supprime toutes les sessions enregistrées (hors brain/)."]];
 function _mkSel(id,lbl,items,val){
 const s=el("select","select",null,{id,"aria-label":lbl});
@@ -124,7 +123,7 @@ if(!isNarrowed&&cfg[0]!=="repo"&&met.analytics&&met.analytics[cfg[1]]&&typeof me
 raw=met.analytics[cfg[1]];
 }else if(!isNarrowed&&cfg[0]==="repo"&&Array.isArray(met.by_project)&&met.by_project.length){
 raw={};const gT=met.by_project.reduce((s,p)=>s+(Number(p.total_tokens||p.useful_tokens||0)),0)||1;
-met.by_project.forEach((p)=>{const n=Number(p.sessions||0)||1,tt=Number(p.total_tokens||p.useful_tokens||0),ut=Number(p.useful_tokens||0);raw[String(p.project||"(sans dépôt)")]={label:String(p.project||"(sans dépôt)"),count:n,total_tokens:tt,useful_tokens:ut,avg_tokens:tt/n,avg_useful_tokens:ut/n,cache_hit_rate_pct:Number(p.cache_hit_rate_pct||0),share_pct:p.share_pct!=null?Number(p.share_pct):((tt/gT)*100)}});
+met.by_project.forEach((p)=>{const n=Number(p.sessions||0)||1,tt=Number(p.total_tokens||p.useful_tokens||0),ut=Number(p.useful_tokens||0);raw[String(p.project||"(sans dépôt)")]={label:String(p.project||"(sans dépôt)"),count:n,total_tokens:tt,useful_tokens:ut,avg_tokens:tt/n,avg_useful_tokens:ut/n,cache_hit_rate_pct:Number(p.cache_hit_rate_pct??p.avg_cache_hit_rate_pct??0),share_pct:p.share_pct!=null?Number(p.share_pct):((tt/gT)*100)}});
 }else{
 raw=_fallbackAnalyticsAxis(scopedRecs,axis);
 }
@@ -353,7 +352,7 @@ const totAll=Number((met&&met.total_records)!=null?met.total_records:scopedCount
 const cnts={workspace:scopedCount+" enr.",history:totAll+" total"};
 _purgeScopes(curWs).forEach(([sc,lbl,desc])=>{
 const box=_d("drawer"),hd=_ph(),lt=_ar(),btn=_actBtn("Purger","ask-metrics-purge",{"data-scope":sc},"btn-danger");if(state.metricsActionInFlight)btn.disabled=true;
-_ap(box,_ap(hd,_ap(lt,_d("agent-role",lbl),makeChip(cnts[sc]||"","",true)),btn),_d("preview-text",desc),state.metricsPurgeScope===sc?renderInlineConfirm({danger:true,message:lbl+" ?",confirmLabel:"Confirmer purge",cancelLabel:"Annuler",confirmAttrs:{"data-action":"confirm-metrics-purge","data-scope":sc},cancelAttrs:{"data-action":"cancel-metrics-purge"}}):null);
+_ap(box,_ap(hd,_ap(lt,_d("agent-role",lbl),makeChip(cnts[sc]||"","",true)),btn),_d("preview-text",desc),state.metricsPurgeScope===sc?renderInlineConfirm({danger:true,message:lbl+" ?",confirmLabel:"Confirmer purge",cancelLabel:"Annuler",confirmAttrs:{"data-action":"confirm-metrics-purge","data-scope":sc,"data-workspace":String(curWs||"")},cancelAttrs:{"data-action":"cancel-metrics-purge"}}):null);
 drawer.appendChild(box);
 });
 }
@@ -580,14 +579,5 @@ _syncMetricsSlideOver(container,met,curWs,totalM);
 function renderMetricsUnifiedView(container){
 const body=el("div","ws-list",null,{id:"g-metrics-content"});
 body.style.gap="10px";renderMetricsContent(body);container.appendChild(body);
-}
-if(typeof document!=="undefined"&&typeof document.addEventListener==="function"){
-const _deferRefMet=()=>setTimeout(()=>{if(!state.slideOver&&typeof renderMetricsBodyOrFull==="function"&&document.getElementById("g-metrics-content"))renderMetricsBodyOrFull()},0);
-document.addEventListener("click",(ev)=>{
-const t=ev.target&&ev.target.closest?ev.target.closest("[data-action]"):null,act=t&&t.getAttribute("data-action");
-if(act==="close-slideover"){if(!(String(t.className||"").includes("slide-over-backdrop")&&ev.target!==t)){_clearMetricsSlideState();_deferRefMet()}}
-else if(act==="select-tab"&&t.getAttribute("data-tab")!=="metrics"&&(state.slideOver||state.sessionTarget||state.auditTarget||state.metricsPurgeOpen)){_clearMetricsSlideState();state.slideOver=null}
-});
-document.addEventListener("keydown",(ev)=>{if(ev.key==="Escape"&&state.slideOver&&(state.sessionTarget||state.auditTarget||state.metricsPurgeOpen)){_clearMetricsSlideState();_deferRefMet()}});
 }
 """

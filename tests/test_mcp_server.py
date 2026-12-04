@@ -286,6 +286,22 @@ class TestMcpServer(unittest.TestCase):
         html_txt = c0["text"]
         self.assertEqual(html_txt, render_dashboard_html())
         self.assertLess(len(html_txt.encode("utf-8")), 512 * 1024)
+        self.assertIn("--g-accent", html_txt)
+        self.assertIn("function hydrateInitialPayload(", html_txt)
+        self.assertNotIn("--v0", html_txt)
+        self.assertNotIn("_fe(", html_txt)
+        import re as _re
+        import shutil as _shutil
+        node_bin = _shutil.which("node")
+        if node_bin:
+            m_script = _re.search(r"<script>\n(.*)\n</script>", html_txt, flags=_re.DOTALL)
+            self.assertIsNotNone(m_script)
+            assert m_script is not None
+            with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8") as js_tmp:
+                js_tmp.write(m_script.group(1))
+                js_tmp.flush()
+                chk = subprocess.run([node_bin, "--check", js_tmp.name], capture_output=True, text=True, check=False)
+                self.assertEqual(chk.returncode, 0, msg=chk.stderr or chk.stdout)
         for forbidden in ("innerHTML", "http://", "https://", "window.confirm", "window.alert", "window.prompt"):
             self.assertNotIn(forbidden, html_txt)
         for required in (

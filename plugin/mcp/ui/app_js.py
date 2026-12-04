@@ -4,7 +4,7 @@ from __future__ import annotations
 
 APP_JS = r"""
 const PROTOCOL_VERSION="2026-01-26",LIVE_POLL_MS=2000,RPC_TIMEOUT_MS=15000;
-const state={hostCaps:{},hostCtx:{},layoutMode:"wide",overview:null,live:null,metrics:null,architect:null,moduleCache:{},moduleLoading:{},activeTab:"live",selectedWs:"",selectedAtelier:"",livePhaseFilter:"",liveSearchQ:"",liveUi:{paused:false,selectedSessionId:"",selectedAgentId:"",collapsedAgents:{},breakdownOpen:false,eventFilter:"",actionInFlight:false,lastUpdatedAt:"",fullConversation:false},metricsWorkspace:"",metricsRepo:"all",metricsProject:"",metricsQ:"",metricsLimit:100,metricsAxis:"model",metricsSub:"overview",metricsSort:"date",metricsActionInFlight:false,metricsMenuOpen:false,metricsPurgeOpen:false,metricsPurgeScope:"",compareOpen:false,compareA:"",compareB:"",auditCompareOpen:false,auditCompareA:"",auditCompareB:"",architectSub:"projects",sessionTarget:"",sessionDetail:null,sessionDetailLoading:false,sessionDetailSub:"summary",sessionEditOpen:false,sessionDeleteConfirm:false,pendingDeleteTarget:"",auditTarget:"",auditData:null,auditLoading:false,_auditPushed:false,slideStack:[],slideOver:null,toast:null,loading:true,hasToolResult:false,inflight:{},reqSeq:{}};
+const state={hostCaps:{},hostCtx:{},layoutMode:"wide",overview:null,live:null,metrics:null,architect:null,moduleCache:{},moduleLoading:{},activeTab:"live",selectedWs:"",selectedAtelier:"",livePhaseFilter:"",liveSearchQ:"",liveUi:{paused:false,selectedSessionId:"",selectedAgentId:"",collapsedAgents:{},breakdownOpen:false,eventFilter:"",actionInFlight:false,lastUpdatedAt:"",fullConversation:false},metricsWorkspace:"",_metricsHydratedWs:"",metricsRepo:"all",metricsProject:"",metricsQ:"",metricsLimit:100,metricsAxis:"model",metricsSub:"overview",metricsSort:"date",metricsActionInFlight:false,metricsMenuOpen:false,metricsPurgeOpen:false,metricsPurgeScope:"",compareOpen:false,compareA:"",compareB:"",auditCompareOpen:false,auditCompareA:"",auditCompareB:"",architectSub:"projects",sessionTarget:"",sessionDetail:null,sessionDetailLoading:false,sessionDetailSub:"summary",sessionEditOpen:false,sessionDeleteConfirm:false,pendingDeleteTarget:"",auditTarget:"",auditData:null,auditLoading:false,_auditPushed:false,slideStack:[],slideOver:null,toast:null,loading:true,hasToolResult:false,inflight:{},reqSeq:{}};
 let rpcId=1,fallbackTimer=null,livePollTimer=null,freshnessTimer=null,metricsSearchTimer=null,globalSearchTimer=null,toastTimer=null,lastTabsKey="",resizeObs=null,colorMedia=null,colorMediaHandler=null,slideOverOpener=null,busyCount=0;
 const pendingRpc=new Map(),byId=(id)=>document.getElementById(id),attr=(n,k)=>(n&&n.getAttribute&&n.getAttribute(k))||"";
 const escCss=(v)=>(typeof CSS!=="undefined"&&typeof CSS.escape==="function")?CSS.escape(String(v)):String(v).replace(/["\\]/g,"\\$&");
@@ -114,20 +114,38 @@ else if(s==="overview"||s==="sessions"||s==="audits")state.metricsSub=s;
 function _syncMetricsWsFromPayload(met){
 if(!met||typeof met!=="object")return;
 const wsList=Array.isArray(met.workspaces)?met.workspaces:[];
+const fWs=String((met.filters&&met.filters.workspace)||"").trim();
 if(!state.metricsWorkspace){
-state.metricsWorkspace=String(met.default_workspace||wsList[0]||"");
+state.metricsWorkspace=fWs||String(met.default_workspace||wsList[0]||"");
 }else if(wsList.length&&!wsList.some((w)=>String(w||"").toLowerCase()===String(state.metricsWorkspace||"").toLowerCase())){
-state.metricsWorkspace=String(met.default_workspace||wsList[0]||state.metricsWorkspace);
+state.metricsWorkspace=fWs||String(met.default_workspace||wsList[0]||state.metricsWorkspace);
 }
 }
 function hydrateInitialPayload(sc){
 if(!sc||typeof sc!=="object")return;
 if(sc.overview&&typeof sc.overview==="object")state.overview=sc.overview;else if(sc.doctor&&sc.tabs)state.overview=sc;
 if(sc.live&&typeof sc.live==="object"){state.live=sc.live;state.liveUi.lastUpdatedAt=new Date().toISOString()}
-if(typeof sc.initial_workspace==="string"&&sc.initial_workspace)state.metricsWorkspace=sc.initial_workspace;
-if(typeof sc.initial_repo==="string"&&sc.initial_repo)state.metricsRepo=sc.initial_repo;
-else if(typeof sc.initial_project==="string"&&sc.initial_project){state.metricsProject=sc.initial_project;if(!state.metricsRepo||state.metricsRepo==="all")state.metricsRepo=sc.initial_project}
-if(sc.metrics&&typeof sc.metrics==="object"){state.metrics=sc.metrics;_syncMetricsWsFromPayload(sc.metrics)}
+const initWs=typeof sc.initial_workspace==="string"?sc.initial_workspace.trim():"";
+const initRepo=typeof sc.initial_repo==="string"?sc.initial_repo.trim():"";
+const initProj=typeof sc.initial_project==="string"?sc.initial_project.trim():"";
+if(initWs)state.metricsWorkspace=initWs;
+if(initRepo){state.metricsRepo=initRepo;state.metricsProject=""}
+else if(initProj){state.metricsProject=initProj;if(!state.metricsRepo||state.metricsRepo==="all")state.metricsRepo=initProj}
+if(sc.metrics&&typeof sc.metrics==="object"){
+state.metrics=sc.metrics;
+const fWs=String((sc.metrics.filters&&sc.metrics.filters.workspace)||"").trim();
+let crossWs=false;
+if(!initWs&&(initRepo||initProj)){
+const tgt=(initRepo||initProj).toLowerCase();
+const rbw=sc.metrics.repos_by_workspace;
+const wsMatches=(rbw&&typeof rbw==="object")?Object.keys(rbw).filter((w)=>Array.isArray(rbw[w])&&rbw[w].some((r)=>String(r||"").toLowerCase()===tgt)):[];
+if(wsMatches.length===1)state.metricsWorkspace=wsMatches[0];
+else if(fWs)state.metricsWorkspace=fWs;
+else{state.metricsWorkspace="";crossWs=true}
+}
+if(!crossWs)_syncMetricsWsFromPayload(sc.metrics);
+state._metricsHydratedWs=(!fWs&&(initWs||initRepo||initProj))?String(state.metricsWorkspace||""):"";
+}
 if(sc.architect&&typeof sc.architect==="object")state.architect=sc.architect;
 if(typeof sc.initial_ws==="string")state.selectedWs=sc.initial_ws;
 if(typeof sc.initial_atelier==="string")state.selectedAtelier=sc.initial_atelier;
@@ -170,7 +188,7 @@ if(sc&&sc.changed!==false&&!sc.unchanged)onSc(sc);
 }
 const _sig=(s,o)=>(s&&o&&o.signature)||"";
 const loadOverview=(s)=>loadChannelState("overview","gravity_get_overview",{since_signature:_sig(s,state.overview)},s,"Erreur Système",(sc)=>{state.overview=sc;render()});
-const loadMetricsState=(s,co)=>loadChannelState("metrics","gravity_get_metrics_state",{workspace:state.metricsWorkspace||"",repo:state.metricsRepo||"all",project:state.metricsProject||"",q:state.metricsQ||"",limit:state.metricsLimit||100,since_signature:_sig(s,state.metrics)},s,"Erreur Historique",(sc)=>{state.metrics=sc;_syncMetricsWsFromPayload(sc);renderHeader();if(getActiveTabObj().kind==="metrics"){if(co&&byId("g-metrics-content"))renderMetricsBodyOrFull();else renderActiveView()}});
+const loadMetricsState=(s,co)=>loadChannelState("metrics","gravity_get_metrics_state",{workspace:state.metricsWorkspace||"",repo:state.metricsRepo||"all",project:state.metricsProject||"",q:state.metricsQ||"",limit:state.metricsLimit||100,since_signature:_sig(s,state.metrics)},s,"Erreur Historique",(sc)=>{state.metrics=sc;state._metricsHydratedWs="";_syncMetricsWsFromPayload(sc);renderHeader();if(getActiveTabObj().kind==="metrics"){if(co&&byId("g-metrics-content"))renderMetricsBodyOrFull();else renderActiveView()}});
 const loadLiveSession=(s)=>loadChannelState("live","gravity_get_live_session",{session_id:state.liveUi.selectedSessionId||"",ws:state.selectedWs||"",since_signature:_sig(s,state.live),include_events:true,full_conversation:Boolean(state.liveUi.fullConversation)},s,"Erreur Session",(sc)=>{state.live=sc;state.liveUi.lastUpdatedAt=new Date().toISOString();renderHeader();if(getActiveTabObj().kind==="live"){renderActiveView(Boolean(s));if(state.slideOver&&state.slideOver._liveAgent)openLiveInspectorSlideOver()}});
 const loadArchitectState=(s)=>loadChannelState("architect","gravity_get_architect_state",{atelier:state.selectedAtelier||"",ws:state.selectedWs||"",since_signature:_sig(s,state.architect)},s,"Erreur Projets",(sc)=>{state.architect=sc;renderHeader();if(getActiveTabObj().kind==="architect")renderActiveView()});
 function loadModuleInfo(mid,force){
@@ -196,7 +214,7 @@ else if(sc)onOk(sc);
 });
 }
 const _clrDel=()=>{state.sessionDeleteConfirm=false;state.pendingDeleteTarget=""};
-function _clearSel(){state.sessionTarget="";state.sessionDetail=null;state.sessionEditOpen=false;state.metricsMenuOpen=false;state.metricsPurgeOpen=false;state.metricsPurgeScope="";state.auditTarget="";state.auditData=null;state._auditPushed=false;_clrDel();state.slideStack=[];state.slideOver=null}
+function _clearSel(){state.sessionTarget="";state.sessionDetail=null;state.sessionDetailLoading=false;state.sessionEditOpen=false;state.metricsMenuOpen=false;state.metricsPurgeOpen=false;state.metricsPurgeScope="";state.auditTarget="";state.auditData=null;state.auditLoading=false;state._auditPushed=false;state.reqSeq.audit=(state.reqSeq.audit||0)+1;state.reqSeq.detail=(state.reqSeq.detail||0)+1;_clrDel();state.slideStack=[];state.slideOver=null}
 function openSessionDetail(target){
 if(!target)return;_clearSel();state.sessionTarget=target;
 return openSubResource("detail","gravity_get_session_detail",{target},"sessionDetailLoading","Détail session",(sc)=>{state.sessionDetail=sc});
@@ -265,8 +283,12 @@ function renderMetricsBodyOrFull(){const b=byId("g-metrics-content");if(b&&typeo
 function ensureActiveTabLoaded(f){
 const t=getActiveTabObj();
 if(t.kind==="live"&&(f||!state.live))loadLiveSession(false);
-else if(t.kind==="metrics"&&(f||!state.metrics||(state.metricsWorkspace&&!(state.metrics.filters&&state.metrics.filters.workspace)&&!state.inflight.metrics)))loadMetricsState(false,false);
-else if(t.kind==="architect"&&(f||!state.architect))loadArchitectState(false);
+else if(t.kind==="metrics"){
+const curWs=String(state.metricsWorkspace||"").trim();
+const fWs=String((state.metrics&&state.metrics.filters&&state.metrics.filters.workspace)||"").trim();
+const needWs=Boolean(curWs&&fWs.toLowerCase()!==curWs.toLowerCase()&&String(state._metricsHydratedWs||"").toLowerCase()!==curWs.toLowerCase());
+if(f||!state.metrics||(needWs&&!state.inflight.metrics))loadMetricsState(false,false);
+}else if(t.kind==="architect"&&(f||!state.architect))loadArchitectState(false);
 else if(t.kind==="generic"&&t.module_id&&(f||!state.moduleCache[t.module_id]))loadModuleInfo(t.module_id,Boolean(f));
 }
 function refreshCurrentTab(){
@@ -403,11 +425,11 @@ document.addEventListener("toggle",(ev)=>{if(ev&&ev.target&&ev.target.id==="g-li
 document.addEventListener("submit",(ev)=>{const f=ev.target;if(!f||f.id!=="g-session-edit-form")return;ev.preventDefault();const v=(id)=>{const n=byId(id);return n?n.value:""};dispatchMetricsCliAction({action:"update-meta",target:attr(f,"data-target")||state.sessionTarget,label:v("g-edit-label"),project:v("g-edit-project"),note:v("g-edit-note")})});
 const _resetLiveUi=(sid)=>{state.liveUi.selectedSessionId=sid||"";state.liveUi.selectedAgentId="";state.liveUi.collapsedAgents={};state.liveUi.fullConversation=false;state.livePhaseFilter=""};
 const CLICK_HANDLERS={
-"select-tab":(t)=>{state.activeTab=attr(t,"data-tab")||"live";ensureActiveTabLoaded(false);render()},
+"select-tab":(t)=>{const nt=attr(t,"data-tab")||"live";if(nt!==state.activeTab||(nt!=="metrics"&&(state.slideOver||state.sessionTarget||state.auditTarget||state.metricsPurgeOpen)))_clearSel();state.activeTab=nt;ensureActiveTabLoaded(false);render()},
 "refresh":refreshCurrentTab,
 "close-toast":()=>{state.toast=null;renderToast()},
 "retry-toast":()=>{const fn=state.toast&&state.toast.retry;state.toast=null;renderToast();if(typeof fn==="function")fn()},
-"close-slideover":(t,ev)=>{if(!(t.classList&&t.classList.contains("slide-over-backdrop")&&ev&&ev.target!==t)){_clearSel();renderSlideOver()}},
+"close-slideover":(t,ev)=>{if(!(t.classList&&t.classList.contains("slide-over-backdrop")&&ev&&ev.target!==t)){_clearSel();renderSlideOver();if(byId("g-metrics-content"))renderMetricsBodyOrFull()}},
 "slideover-back":()=>_popSlideOver(),
 "nav-projects":()=>navigateTo("architect"),
 "nav-history":(t)=>{const ws=attr(t,"data-workspace"),repo=attr(t,"data-repo")||attr(t,"data-project"),patch={metricsSub:"sessions"};if(ws)patch.metricsWorkspace=ws;if(repo){patch.metricsRepo=repo;patch.metricsProject=""}navigateTo("metrics",patch)},
@@ -442,7 +464,7 @@ const CLICK_HANDLERS={
 "close-metrics-purge":()=>{_clearSel();renderMetricsBodyOrFull()},
 "ask-metrics-purge":(t)=>{const sc=attr(t,"data-scope");if(sc){state.metricsPurgeScope=sc;renderMetricsBodyOrFull()}},
 "cancel-metrics-purge":()=>{state.metricsPurgeScope="";renderMetricsBodyOrFull()},
-"confirm-metrics-purge":(t)=>{const sc=attr(t,"data-scope");if(["workspace","history"].includes(sc))dispatchMetricsCliAction({action:"purge",scope:sc,workspace:sc==="workspace"?(state.metricsWorkspace||""):"",confirm:true})},
+"confirm-metrics-purge":(t)=>{const sc=attr(t,"data-scope"),ws=String((t&&t.dataset&&t.dataset.workspace)||attr(t,"data-workspace")||state.metricsWorkspace||"").trim();if(["workspace","history"].includes(sc))dispatchMetricsCliAction({action:"purge",scope:sc,workspace:sc==="workspace"?ws:"",confirm:true})},
 "metrics-cli-action":(t)=>{const ca=attr(t,"data-cli-action"),ws=attr(t,"data-workspace"),cid=attr(t,"data-cid"),tg=attr(t,"data-target"),lbl=attr(t,"data-label"),sl=attr(t,"data-slug")||attr(t,"data-detail-slug"),p={action:ca,conversation_id:cid,target:tg||cid};if(ws)p.workspace=ws;if(lbl)p.label=lbl;if(sl){p.slug=sl;p.detail_slug=sl}if(ca==="remove")p.purge_reports=true;dispatchMetricsCliAction(p)},
 "read-audit":(t)=>openAuditReader(attr(t,"data-audit-id"),attr(t,"data-push")==="1"),
 "close-audit-reader":()=>{if(state._auditPushed)_popSlideOver();else{_clearSel();renderMetricsBodyOrFull()}},
@@ -486,13 +508,13 @@ const act=attr(tgt,"data-action"),fn=act?CLICK_HANDLERS[act]:null;
 if(fn){if(ev.key!=="Enter"&&ev.preventDefault)ev.preventDefault();fn(tgt,ev);return}
 }
 if(ev.key!=="Escape")return;
-if(state.slideOver){_clearSel();renderSlideOver()}else if(state.auditTarget){state.auditTarget="";state.auditData=null;renderMetricsBodyOrFull()}else if(state.sessionTarget){state.sessionTarget="";state.sessionDetail=null;renderMetricsBodyOrFull()}
+if(state.slideOver){_clearSel();renderSlideOver();if(byId("g-metrics-content"))renderMetricsBodyOrFull()}else if(state.auditTarget){state.auditTarget="";state.auditData=null;renderMetricsBodyOrFull()}else if(state.sessionTarget){state.sessionTarget="";state.sessionDetail=null;renderMetricsBodyOrFull()}
 });
 const _chgMap={"g-metrics-sort":["metricsSort","date"],"g-cmp-a":["compareA",""],"g-cmp-b":["compareB",""],"g-audit-cmp-a":["auditCompareA",""],"g-audit-cmp-b":["auditCompareB",""]};
 document.addEventListener("change",(ev)=>{
 const n=ev.target;if(!n||!n.id)return;
 if(n.id==="g-live-session"){_resetLiveUi(n.value||"");loadLiveSession(false)}
-else if(n.id==="g-metrics-ws"){state.metricsWorkspace=n.value||"";state.metricsRepo="all";state.metricsProject="";state.metricsLimit=100;_clearSel();loadMetricsState(false,true)}
+else if(n.id==="g-metrics-ws"){state.metricsWorkspace=n.value||"";state._metricsHydratedWs="";state.metricsRepo="all";state.metricsProject="";state.metricsLimit=100;_clearSel();loadMetricsState(false,true)}
 else if(n.id==="g-metrics-project"){state.metricsRepo=n.value||"all";state.metricsProject="";state.metricsLimit=100;_clearSel();loadMetricsState(false,true)}
 else if(n.id==="g-arch-ws"){state.selectedAtelier=n.value||"";loadArchitectState(false)}
 else if(_chgMap[n.id]){const[k,d]=_chgMap[n.id];state[k]=n.value||d;renderMetricsBodyOrFull()}
