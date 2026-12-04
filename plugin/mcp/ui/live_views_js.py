@@ -100,22 +100,10 @@ if(left){if(ui.selectedSessionId&&!rBtn)left.appendChild(_makeResetBtn(h));else 
 const qInp=_findTreeId(tb,"g-live-q");
 if(qInp&&(typeof document==="undefined"||document.activeElement!==qInp))qInp.value=ui.searchQuery||"";
 const refTs=(selObj&&(selObj.session_last_ts||selObj.last_ts))||ui.lastUpdatedAt||"",fr=_findTreeId(tb,"g-live-fresh");
-if(fr){fr.className="g-chip "+(isArchSel?"accent":(ui.paused?"warn":"ok"));fr.textContent=isArchSel?"Archivée (pause)":(ui.paused?"En pause":("Fraîcheur : "+fmtRelativeTime(refTs)));fr.setAttribute("data-ts",String(refTs));fr.setAttribute("data-paused",(ui.paused||isArchSel)?"1":"0");fr.setAttribute("data-archive",isArchSel?"1":"0")}
+if(fr){fr.className="g-chip "+(isArchSel?"accent":(ui.paused?"warn":"ok"));fr.textContent=isArchSel?"Archivée (pause)":(ui.paused?"En pause":fmtRelativeTime(refTs));fr.setAttribute("data-ts",String(refTs));fr.setAttribute("data-paused",(ui.paused||isArchSel)?"1":"0");fr.setAttribute("data-archive",isArchSel?"1":"0")}
 const pb=_findTreeId(tb,"g-live-pause");
 if(pb){pb.className="btn btn-sm"+(ui.paused?" active":"");pb.textContent=ui.paused?"Reprendre":"Pause";pb.setAttribute("aria-pressed",ui.paused?"true":"false");pb.disabled=isArchSel}
-const aBtn=_findTreeId(tb,"g-live-action"),meta=_findTreeId(tb,"g-live-meta");
-if(aBtn){
-if(!live||!live.available||!selObj){aBtn.style.display="none"}
-else{
-const isArchOnly=Boolean(selObj.archive_only),isArch=Boolean(selObj.archived||isArchOnly),isRec=Boolean(selObj.recorded||selObj.captured||isArch),actName=(selObj.captured||isRec)?"update":"record",cS=_cid(selObj);
-aBtn.style.display="";aBtn.disabled=Boolean(ui.actionInFlight);
-aBtn.textContent=ui.actionInFlight?"En cours...":((selObj.captured||isRec)?"Mettre à jour":"Enregistrer");
-aBtn.setAttribute("data-metrics-action",actName);aBtn.setAttribute("data-cid",cS);
-aBtn.setAttribute("data-target",String(selObj.detail_slug||cS));
-if(selObj.label)aBtn.setAttribute("data-label",String(selObj.label));
-if(selObj.detail_slug){aBtn.setAttribute("data-slug",String(selObj.detail_slug));aBtn.setAttribute("data-detail-slug",String(selObj.detail_slug))}
-}
-}
+const meta=_findTreeId(tb,"g-live-meta");
 if(meta){
 clearNode(meta);
 if(!live||!live.available||!selObj){meta.style.display="none"}
@@ -134,10 +122,9 @@ if(typeof h.onSelectSession==="function")sel.addEventListener("change",()=>h.onS
 _ap(left,el("span","live-dot",null,{id:"g-live-dot"}),sel);
 const right=el("div","live-controls"),sw=el("span","search-wrap"),qInp=el("input","input",null,{id:"g-live-q",type:"search",placeholder:"Filtrer agent, modèle…",value:ui.searchQuery||"","data-global-search":"1","aria-label":"Filtrer les agents"});
 _ap(sw,qInp,el("span","kbd-hint","/"));
-const pBtn=_vb("Pause","toggle-live-pause",{id:"g-live-pause","aria-pressed":"false"}),aBtn=_vb("Enregistrer","live-metrics-action",{id:"g-live-action"},"btn-primary");
+const pBtn=_vb("Pause","toggle-live-pause",{id:"g-live-pause","aria-pressed":"false"});
 if(typeof h.onTogglePause==="function")pBtn.addEventListener("click",()=>h.onTogglePause());
-if(typeof h.onCaptureAction==="function")aBtn.addEventListener("click",()=>h.onCaptureAction(aBtn.getAttribute("data-metrics-action")||"record",aBtn.getAttribute("data-cid")||""));
-_ap(right,sw,el("span","g-chip ok","",{id:"g-live-fresh","data-freshness":"1"}),pBtn,aBtn);
+_ap(right,sw,el("span","g-chip ok","",{id:"g-live-fresh","data-freshness":"1"}),pBtn);
 _ap(p,_ap(row,left,right),el("div","session-meta",null,{id:"g-live-meta"}));
 _syncLiveToolbar(p,live,ui,h);return p;
 }
@@ -247,12 +234,9 @@ body.appendChild(_ap(ep,_emp("Aucune session active détectée dans le dossier b
 }
 const sel=live.selected_session,sum=live.summary||{},agents=Array.isArray(live.agents)?live.agents:[];
 const isArchOnly=Boolean(sel.archive_only),isArch=Boolean(sel.archived||isArchOnly);
-const _mkBan=(txt,bTxt,act)=>body.appendChild(_ap(el("div","archive-banner"),el("span",null,txt),bTxt?_vb(bTxt,act):null));
+const _mkBan=(txt)=>body.appendChild(_ap(el("div","archive-banner"),el("span",null,txt)));
 if(isArchOnly)_mkBan("Archive seule — transcript purgé"+(sel.summary_only?" (synthèse métriques uniquement).":" (repli lecture seule depuis l'historique)."));
 else if(isArch)_mkBan("Session archivée — polling en pause.");
-const hidSub=Number(sel.hidden_subagents_count||0);
-if(hidSub>0)_mkBan("+"+hidSub+" sous-agent"+(hidSub>1?"s":"")+" hors fenêtre","Tout afficher","toggle-live-full");
-else if(sel.full_conversation&&Number(sel.start_step||0)>0)_mkBan("Vue complète","Fenêtre courante","toggle-live-full");
 const uT=Number(sum.useful_tokens||0),cT=Number(sum.cache_read_tokens||0),agC=Math.max(0,Number(sum.total_agents||agents.length)||0);
 const maxCtx=Number(sum.max_context_tokens)||0,errCnt=Number(sum.error_count)||0,errAg=sum.error_agents!=null?Number(sum.error_agents):agents.filter((a)=>a&&a.status==="error").length,dAct=_pick(sum.active_s,sum.duration_s,sum.wall_clock_s),dWall=_wallStr(dAct,sum.wall_clock_s);
 const e=_eff(live,sum,sel),tokMut=e.tpm!=null?fmtTokens(e.tpm):"—";
@@ -267,10 +251,6 @@ const kpiStrip=el("div","kpi-strip");
 ["Durée",fmtDuration(dAct),fmtInt(sum.llm_calls||0)+" LLM · "+fmtInt(sum.tool_calls||0)+" out."+(dWall?" · mural "+dWall:""),""]].forEach(([l,v,s,t])=>kpiStrip.appendChild(renderMetricKpiCard(l,v,s,t)));
 body.appendChild(kpiStrip);
 if(diaBlock)body.appendChild(diaBlock);
-const lastCtx=Number(_pick(live.last_context_tokens,sel.last_context_tokens,sum.last_context_tokens,e.lc))||0;
-if(live.compact_recommended||sel.compact_recommended||sum.compact_recommended||lastCtx>=250000||e.auto>=1){
-body.appendChild(el("div","notice warn compact-tip","Compaction recommandée (> 250k)"+(lastCtx>0?" ("+fmtTokens(lastCtx)+")":"")+(e.auto>=1?" · "+fmtInt(e.auto)+" autocompact(s)":"")+" — utilisez /compact ou /caveman."));
-}
 const isCont=_lc(live.session_mode||sel.session_mode||sum.session_mode||"cycle")==="continuous";
 const phArgs=[live.phases||sel.phases,live.current_phase||sel.current_phase||"",phaseFilter],phFn=isCont?_renderContActivities:_renderPhaseStepper;
 if(wfBlock){phFn(...phArgs,wfBlock);body.appendChild(wfBlock)}

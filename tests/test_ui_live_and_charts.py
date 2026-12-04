@@ -241,10 +241,12 @@ const payload = {
 };
 renderLiveView(fullBox, payload, { paused: false, selectedAgentId: "w1" });
 const fullTxt = collectText(fullBox);
-assert(fullTxt.includes("Enregistrer") && fullTxt.includes("Pause"), "capture & pause buttons");
-assert(findAll(fullBox, (n) => n.attrs && n.attrs["data-action"] === "nav-projects").length === 0, "redundant Projets button removed from Session");
+assert(!fullTxt.includes("Enregistrer") && !fullTxt.includes("Mettre à jour") && fullTxt.includes("Pause"), "live toolbar hides capture button and keeps pause");
+assert(findAll(fullBox, (n) => n.id === "g-live-action" || (n.attrs && n.attrs["data-action"] === "live-metrics-action")).length === 0, "no #g-live-action / live-metrics-action in Session");
 assert(!fullTxt.includes("[object Object]"), "no [object Object] in Session DOM");
-assert(findAll(fullBox, (n) => n.attrs && n.attrs["data-freshness"] === "1").length === 1, "freshness badge attr");
+const freshChip = findAll(fullBox, (n) => n.attrs && n.attrs["data-freshness"] === "1")[0];
+assert(Boolean(freshChip) && collectText(freshChip).trim() === fmtRelativeTime(payload.selected_session.session_last_ts || payload.selected_session.last_ts) && !collectText(freshChip).includes("Fraîcheur : "), "freshness chip shows relative time without Fraîcheur prefix");
+assert(findAll(fullBox, (n) => n.attrs && n.attrs["data-action"] === "nav-projects").length === 0, "redundant Projets button removed from Session");
 assert(findAll(fullBox, (n) => n.className.includes("kpi-strip")).length === 1, "kpi-strip rendered");
 assert(findAll(fullBox, (n) => n.className && n.className.includes("kpi-card")).length === 4 && fullTxt.includes("Efficacité Token") && fullTxt.includes("Cache & Contexte") && fullTxt.includes("Agents") && fullTxt.includes("Durée") && !fullTxt.includes("$"), "Session renders 4 synthetic Token Efficiency KPIs with 0 USD");
 assert(findAll(fullBox, (n) => n.className.includes("tree-row")).length === 4, "4 hierarchical tree rows");
@@ -302,12 +304,11 @@ const archOnlyTxt = collectText(archOnlyBox);
 assert(findAll(archOnlyBox, (n) => n.attrs && n.attrs["data-action"] === "live-reset-session").length === 1, "Session courante button shown when selectedSessionId set");
 assert(archOnlyTxt.includes("Archive seule — transcript purgé") && archOnlyTxt.includes("Archive RO"), "archive_only banner and Archive RO badge displayed");
 assert(findAll(archOnlyBox, (n) => n.className && n.className.includes("live-dot idle")).length === 1, "idle live-dot for archived/archive_only");
-const updArchBtn = findAll(archOnlyBox, (n) => n.attrs && n.attrs["data-action"] === "live-metrics-action");
-assert(updArchBtn.length === 1 && updArchBtn[0].attrs["data-metrics-action"] === "update" && collectText(updArchBtn[0]).includes("Mettre à jour"), "archived live session offers Mettre à jour");
-assert(!archOnlyTxt.includes("Non enregistrée") && !archOnlyTxt.includes("Enregistrer"), "archived live session hides Non enregistrée/Enregistrer");
+assert(findAll(archOnlyBox, (n) => n.id === "g-live-action" || (n.attrs && n.attrs["data-action"] === "live-metrics-action")).length === 0, "archived live session has no #g-live-action");
+assert(!archOnlyTxt.includes("Non enregistrée") && !archOnlyTxt.includes("Enregistrer") && !archOnlyTxt.includes("Mettre à jour"), "archived live session hides Non enregistrée/Enregistrer/Mettre à jour");
 assert(findAll(archOnlyBox, (n) => n.tagName === "OPTION" && n.selected).length === 1, "single selected option with explicit selectedSessionId");
 
-// Collision session_key selection + hidden_subagents_count & full_conversation banners
+// Collision session_key selection + AC-4: no hidden_subagents_count / toggle-live-full banner even on legacy payload
 const colBox = makeNode("div");
 const colPayload = {
   available: true,
@@ -318,28 +319,16 @@ const colPayload = {
   selected_session: {
     conversation_id: "cid-shared", session_key: "2026-12-01_run-arch", label: "Archived Run", project: "gravity", workspace_kind: "code",
     archived: true, archive_only: true, recorded: true, detail_slug: "2026-12-01_run-arch",
-    start_step: 4, hidden_subagents_count: 1, full_conversation: false
+    start_step: 4, hidden_subagents_count: 3, full_conversation: false
   },
   summary: { total_agents: 1 }, agents: [], recent_events: []
 };
 renderLiveView(colBox, colPayload, { selectedSessionId: "2026-12-01_run-arch" });
 const colOpts = findAll(colBox, (n) => n.tagName === "OPTION");
 assert(colOpts.length === 2 && !colOpts[0].selected && colOpts[1].selected && colOpts[1].value === "2026-12-01_run-arch", "session_key selects archived collision option distinctly");
-assert(collectText(colBox).includes("+1 sous-agent hors fenêtre") && collectText(colBox).includes("Tout afficher"), "singular hidden_subagents_count banner");
-assert(findAll(colBox, (n) => n.attrs && n.attrs["data-action"] === "toggle-live-full").length === 1, "toggle-live-full button rendered");
-
-colPayload.selected_session.hidden_subagents_count = 3;
-renderLiveView(colBox, colPayload, { selectedSessionId: "2026-12-01_run-arch" });
-assert(collectText(colBox).includes("+3 sous-agents hors fenêtre"), "plural hidden_subagents_count banner");
-
-colPayload.selected_session.hidden_subagents_count = 0;
-colPayload.selected_session.full_conversation = true;
-renderLiveView(colBox, colPayload, { selectedSessionId: "2026-12-01_run-arch" });
-assert(collectText(colBox).includes("Vue complète") && collectText(colBox).includes("Fenêtre courante"), "full_conversation banner with start_step > 0");
-
-colPayload.selected_session.start_step = 0;
-renderLiveView(colBox, colPayload, { selectedSessionId: "2026-12-01_run-arch" });
-assert(findAll(colBox, (n) => n.attrs && n.attrs["data-action"] === "toggle-live-full").length === 0, "no toggle-live-full banner when start_step === 0 and no hidden subagents");
+const colTxt = collectText(colBox);
+assert(!colTxt.includes("hors fenêtre") && !colTxt.includes("Tout afficher") && !colTxt.includes("Vue complète") && !colTxt.includes("Fenêtre courante"), "no hidden_subagents_count or full_conversation banner rendered");
+assert(findAll(colBox, (n) => n.attrs && n.attrs["data-action"] === "toggle-live-full").length === 0, "no toggle-live-full button rendered");
 const inspNode = findAll(fullBox, (n) => n.id === "g-live-inspector")[0];
 const inspTxt = collectText(inspNode);
 assert(inspTxt.includes("Builder") && inspTxt.includes("↳ Coordinator · N1") && inspTxt.includes("styles.py") && inspTxt.includes("13:00:00") && !inspTxt.includes("@w1 GO"), "inspector filters events by selected agent and shows HH:MM:SS");
@@ -454,7 +443,7 @@ const pausedBox = makeNode("div");
 payload.selected_session.captured = true;
 renderLiveView(pausedBox, payload, { paused: true });
 const pausedTxt = collectText(pausedBox);
-assert(pausedTxt.includes("Mettre à jour") && pausedTxt.includes("Reprendre") && pausedTxt.includes("En pause"), "captured & paused labels");
+assert(!pausedTxt.includes("Mettre à jour") && !pausedTxt.includes("Enregistrer") && pausedTxt.includes("Reprendre") && pausedTxt.includes("En pause"), "captured & paused labels without capture action");
 
 // Session slide-over: simple Supprimer, no Ignorer, no USD, Sauvegarder edit form, METRICS.md/Audit links with ← Retour
 state.sessionTarget = "s-35";
@@ -790,6 +779,28 @@ const legWrap = findAll(ovHumanBox, (n) => n.className && n.className.includes("
 assert(Boolean(legWrap) && findAll(legWrap, (n) => n.tagName === "TD").every((td) => Boolean(td.getAttribute("data-label"))), "Système legacy table uses .tbl-responsive + data-label");
 assert(treeTxt.includes("utiles") && treeTxt.includes("outils") && !treeTxt.includes(" ut.") && !treeTxt.includes(" out."), "renderAgentTree replaces ut./out. abbreviations with full French labels");
 
+// AC-6: Architect view hides ecosystem.alerts and delta.hygiene_alerts while keeping arch.warnings
+state.architectSub = "projects";
+state.architectQ = "";
+state.architect = {
+  available: true,
+  atelier_root: "/a1",
+  ateliers: [{ workspace_path: "/a1", workspace_name: "A1" }],
+  warnings: ["Alerte système conservée"],
+  ecosystem: { exists: true, size_bytes: 3000, budget_bytes: 6000, over_budget: false, uri: "file:///a1/ECOSYSTEM.md", alerts: ["Alerte budget ECOSYSTEM"] },
+  delta: { exists: true, editorial_status: "OK", hygiene_alerts: ["Alerte hygiène delta"] },
+  projects: [{ id: "gravity", name: "Gravity" }],
+  specs: [],
+  tasks: [],
+  waves_summary: { waves_count: 0, waves: [] },
+  audits: []
+};
+const archNoAltsBox = makeNode("div");
+renderArchitectView(archNoAltsBox);
+const archNoAltsTxt = collectText(archNoAltsBox);
+assert(archNoAltsTxt.includes("Alerte système conservée"), "Architect preserves arch.warnings system alerts");
+assert(!archNoAltsTxt.includes("Alerte budget ECOSYSTEM") && !archNoAltsTxt.includes("Alerte hygiène delta"), "Architect hides ecosystem.alerts and delta.hygiene_alerts");
+
 state.architect.available = false;
 state.selectedAtelier = "/missing-atelier";
 const archInvBox = makeNode("div");
@@ -931,10 +942,7 @@ const contTxt = collectText(contBox);
 assert(contTxt.includes("Session continue") && !contTxt.includes("Cycle 4 Phases"), "continuous mode shows badge and skips linear stepper");
 assert(findAll(contBox, (n) => n.className && n.className.includes("phase-stepper")).length === 0, "continuous mode renders no .phase-stepper");
 assert(contTxt.includes("60%") && contTxt.includes("40%"), "continuous mode renders % duration and tokens");
-assert(contTxt.includes("Compaction recommandée (> 250k)") && contTxt.includes("/compact") && contTxt.includes("/caveman"), "compact_recommended shows /compact and /caveman notice");
-const lowCtxBox = makeNode("div");
-renderLiveView(lowCtxBox, { available: true, session_mode: "cycle", last_context_tokens: 120000, compact_recommended: false, selected_session: { conversation_id: "c-low", session_mode: "cycle" }, summary: { total_agents: 1 }, agents: [], recent_events: [] }, {});
-assert(!collectText(lowCtxBox).includes("Compaction recommandée"), "compact notice hidden below 250k");
+assert(!contTxt.includes("Compaction recommandée") && !contTxt.includes("utilisez /compact") && !contTxt.includes("/caveman") && findAll(contBox, (n) => n.className && n.className.includes("compact-tip")).length === 0, "no compaction banner even when last_context_tokens >= 250k or compact_recommended");
 
 // Metrics: Reprendre en direct (reopen) on archived only + continuous breakdown in slide-over
 state.metricsSub = "sessions";
@@ -970,7 +978,7 @@ state.architectQ = "";
 
 // Diaulos Live panel: hidden when unavailable && peer_turns_total === 0; visible with peers & Réponse attendue when active
 const noDiaBox = makeNode("div");
-renderLiveView(noDiaBox, Object.assign({}, lowCtxBox ? { available: true, selected_session: { conversation_id: "c-nodia" }, summary: { total_agents: 1 }, agents: [], recent_events: [], diaulos: { available: false, user_turns: 3, peer_turns_in: 0, peer_turns_out: 0, peer_turns_total: 0, pending_reply: false, pending_peers: [], peers: [] } } : {}), {});
+renderLiveView(noDiaBox, { available: true, selected_session: { conversation_id: "c-nodia" }, summary: { total_agents: 1 }, agents: [], recent_events: [], diaulos: { available: false, user_turns: 3, peer_turns_in: 0, peer_turns_out: 0, peer_turns_total: 0, pending_reply: false, pending_peers: [], peers: [] } }, {});
 assert(findAll(noDiaBox, (n) => n.id === "g-live-diaulos").length === 0 && !collectText(noDiaBox).includes("Pairs Diaulos"), "Diaulos panel hidden when unavailable and peer_turns_total === 0");
 
 const diaBox = makeNode("div");
@@ -1060,7 +1068,7 @@ assert(dedupTxt.includes("Autocompacts : 1") && dedupTxt.includes("/compact : 2"
 assert(findAll(dedupLiveBox, (n) => n.className.includes("g-chip") && n.className.includes("warn") && collectText(n).includes("Autocompacts : 1")).length === 1, "Autocompacts = 1 renders warn chip");
 assert(findAll(dedupLiveBox, (n) => n.className.includes("g-chip") && n.className.includes("accent") && collectText(n).includes("/compact : 2")).length === 1, "/compact > 0 renders accent chip");
 assert(findAll(dedupLiveBox, (n) => n.tagName === "POLYLINE").length === 1, "Live Cache & Contexte renders context_series sparkline");
-assert(dedupTxt.includes("Compaction recommandée (> 250k)") && dedupTxt.includes("1 autocompact(s)"), "Compaction banner triggers when auto_compact_count >= 1 even if last_context_tokens < 250k");
+assert(!dedupTxt.includes("Compaction recommandée") && findAll(dedupLiveBox, (n) => n.className && n.className.includes("compact-tip")).length === 0, "no compaction banner even when auto_compact_count >= 1");
 
 const errAutoLiveBox = makeNode("div");
 renderLiveView(errAutoLiveBox, {
@@ -1222,15 +1230,16 @@ class TestUiLiveAndCharts(unittest.TestCase):
             ".inspector-pane", ".slide-over", ".proj-grid", ".wave-group", 'data-layout="compact"',
             ".phase-stepper", ".tree-children", ".tree-branch", ".badge-model", ".ab-row", ".kbd-hint",
             ".archive-banner", ".pagination-bar", ".btn-reset-session", ".event-filters", "#94a3b8", "#5f6368",
-            ".md-preview", ".act-row", ".wt-list", ".compact-tip",
+            ".md-preview", ".act-row", ".wt-list",
             ".g-chip", ".g-chip.ok", ".g-chip.warn", ".g-chip.error", ".g-chip.accent", ".g-chip-dot",
             ".g-gantt-lifespan", ".g-gantt-bar", ".tree-chev-gap", ".tree-dot", "position:sticky",
         ):
             self.assertIn(css_token, WIDGET_CSS)
+        self.assertIn("#g-refresh-btn{min-width:28px;padding:3px 7px;justify-content:center;font-size:14px;line-height:1}", WIDGET_CSS)
         for dead_css in (
             ".agent-done-fold", ".agent-group", ".badge-atelier", ".badge-code",
             ".badge.atelier", ".badge.code", "--g-atelier", "--g-code",
-            ".svg-box", ".tab-count", ".split.with-drawer",
+            ".svg-box", ".tab-count", ".split.with-drawer", ".compact-tip",
         ):
             self.assertNotIn(dead_css, WIDGET_CSS)
         font_sizes = [float(m.group(1)) for m in re.finditer(r"font-size:\s*(\d+(?:\.\d+)?)px", WIDGET_CSS)]
@@ -1271,21 +1280,26 @@ class TestUiLiveAndCharts(unittest.TestCase):
             "toggle-metrics-menu", "toggle-audit-compare", "nav-history",
             "metricsLimit", "open-live-session", "live-reset-session", "metrics-load-more", "isLiveArchived",
             "CSS.escape", "ev.source", "ui/resource-teardown", "cleanupResources", "retry-toast",
-            "filter-live-events", "aria-labelledby", "APP_VERSION", "fullConversation", "toggle-live-full", "full_conversation",
+            "filter-live-events", "aria-labelledby", "APP_VERSION", "fullConversation", "full_conversation",
             "open-metrics-purge", "ask-metrics-purge", "cancel-metrics-purge", "confirm-metrics-purge", "metricsPurgeOpen",
             "tab-badge", "tab-dot", "open-history", "open-live-inspector", "data-global-search",
             "gravity_read_markdown_file", "copy-path", "Copier le chemin", "reopen",
+            "↻", "Rafraîchir l'onglet courant",
         ):
             self.assertIn(token, APP_JS)
+        for dead_app in ("toggle-live-full", "live-metrics-action", "Fraîcheur : "):
+            self.assertNotIn(dead_app, APP_JS)
         self.assertIn("data-freshness", LIVE_VIEWS_JS)
         self.assertNotIn("Actualiser", LIVE_VIEWS_JS)
         self.assertIn("0/0", LIVE_VIEWS_JS)
-        self.assertIn("hidden_subagents_count", LIVE_VIEWS_JS)
-        self.assertIn("toggle-live-full", LIVE_VIEWS_JS)
+        for dead_live in (
+            "hidden_subagents_count", "toggle-live-full", "Compaction recommandée", "compact-tip",
+            "Fraîcheur : ", "g-live-action", "live-metrics-action", "Enregistrer", "Mettre à jour",
+        ):
+            self.assertNotIn(dead_live, LIVE_VIEWS_JS)
         self.assertIn("session_key", LIVE_VIEWS_JS)
         self.assertIn("fmtDurPair", LIVE_VIEWS_JS)
         self.assertIn("Session continue", LIVE_VIEWS_JS)
-        self.assertIn("Compaction recommandée (> 250k)", LIVE_VIEWS_JS)
         self.assertIn("_renderDiaulosPanel", LIVE_VIEWS_JS)
         self.assertIn("Pairs Diaulos", LIVE_VIEWS_JS)
         self.assertIn("Réponse attendue", LIVE_VIEWS_JS)
@@ -1350,7 +1364,7 @@ class TestUiLiveAndCharts(unittest.TestCase):
         self.assertIn("Worktrees actifs", VIEWS_JS)
         self.assertIn("copy-path", VIEWS_JS)
         self.assertIn("makeChip", VIEWS_JS)
-        for forbidden_views in ("fmtUsd", "makeBadge", "renderWorkspaceKindBadge", "cost_usd", "($)", "USD"):
+        for forbidden_views in ("fmtUsd", "makeBadge", "renderWorkspaceKindBadge", "cost_usd", "($)", "USD", "eco.alerts", "hygiene_alerts", "altCtas"):
             self.assertNotIn(forbidden_views, VIEWS_JS)
         self.assertIsNone(re.search(r"\$\s*\d", VIEWS_JS))
         self.assertNotIn("top_entries", VIEWS_JS.replace("info.top_entries", ""))
@@ -1825,15 +1839,42 @@ const window = {
   applyHostContext({ containerDimensions: { width: 760 }, displayMode: "inline" });
   if (state.layoutMode !== "wide") throw new Error("760px should be wide");
 
-  // Topbar clean brand-sub & tab badges (.tab-badge on Live only, .tab-dot on System, NO pending badge on Historique)
-  state.overview = { doctor: { status: "warn", module_count: 3 }, gravity_home: "/tmp/should-not-appear", tabs: [{ id: "live", kind: "live", label: "Session" }, { id: "metrics", kind: "metrics", label: "Historique" }, { id: "overview", kind: "core", label: "Système" }] };
+  // Topbar clean brand-sub, tab badges & #g-refresh-btn visibility + busy glyph (AC-7)
+  state.overview = { doctor: { status: "warn", module_count: 3 }, gravity_home: "/tmp/should-not-appear", tabs: [{ id: "live", kind: "live", label: "Session" }, { id: "architect", kind: "architect", label: "Projets" }, { id: "metrics", kind: "metrics", label: "Historique" }, { id: "overview", kind: "core", label: "Système" }] };
   state.live = { available: true, summary: { error_count: 2 }, agents: [], recent_events: [] };
   state.metrics = { workspaces: ["gravity-workshop"], default_workspace: "gravity-workshop", pending_sessions: [{ conversation_id: "p1" }, { conversation_id: "p2" }], records: [], ignored_sessions: [], audits: [] };
   lastTabsKey = "";
+  state.activeTab = "live";
   renderHeader();
   if (nodesById["g-brand-sub"] && nodesById["g-brand-sub"].textContent !== "") {
     throw new Error("g-brand-sub should not expose filesystem path");
   }
+  const rBtn = nodesById["g-refresh-btn"];
+  if (!rBtn || rBtn.textContent !== "↻" || rBtn.getAttribute("title") !== "Rafraîchir l'onglet courant" || rBtn.getAttribute("aria-label") !== "Rafraîchir l'onglet courant") {
+    throw new Error("g-refresh-btn missing icon text, title, or aria-label");
+  }
+  if (rBtn.style.display !== "none" || rBtn.getAttribute("aria-hidden") !== "true") {
+    throw new Error("g-refresh-btn should be hidden on live tab");
+  }
+  for (const visTab of ["architect", "metrics", "overview"]) {
+    state.activeTab = visTab;
+    renderHeader();
+    if (rBtn.style.display === "none" || rBtn.getAttribute("aria-hidden") !== "false") {
+      throw new Error("g-refresh-btn should be visible on " + visTab + " tab");
+    }
+  }
+  busyCount = 1;
+  syncBusyUi();
+  if (rBtn.textContent !== "…") {
+    throw new Error("g-refresh-btn should show '…' while busy");
+  }
+  busyCount = 0;
+  syncBusyUi();
+  if (rBtn.textContent !== "↻") {
+    throw new Error("g-refresh-btn should restore '↻' when idle");
+  }
+  state.activeTab = "live";
+  renderHeader();
   const liveBadge = Array.from(nodesById["g-tab-live"].children || []).find((c) => String(c.className || "").includes("tab-badge"));
   const metBadge = Array.from(nodesById["g-tab-metrics"].children || []).find((c) => String(c.className || "").includes("tab-badge"));
   const sysDot = Array.from(nodesById["g-tab-overview"].children || []).find((c) => String(c.className || "").includes("tab-dot"));
@@ -2318,56 +2359,49 @@ const window = {
   if (ovIdx < 0 || liveIdx <= ovIdx) {
     throw new Error("Bootstrap fallbackTimer did not chain loadOverview -> loadLiveSession: " + JSON.stringify(calls));
   }
-  if (calls[liveIdx].args.full_conversation !== false) {
-    throw new Error("Initial loadLiveSession should send full_conversation=false");
+  if (calls[liveIdx].args.full_conversation !== true) {
+    throw new Error("Initial loadLiveSession should send full_conversation=true by default");
   }
-  if (!collectText(rootNode).includes("+2 sous-agents hors fenêtre")) {
-    throw new Error("Initial live view did not render hidden_subagents_count banner");
+  const initTxt = collectText(rootNode);
+  if (initTxt.includes("hors fenêtre") || initTxt.includes("Vue complète") || initTxt.includes("Fraîcheur : ") || initTxt.includes("Enregistrer") || initTxt.includes("Mettre à jour")) {
+    throw new Error("Initial live view rendered removed banners/prefix/buttons: " + initTxt);
   }
-
-  // Toggle full conversation via CLICK_HANDLERS["toggle-live-full"]
-  calls.length = 0;
-  CLICK_HANDLERS["toggle-live-full"]();
-  await new Promise((r) => setTimeout(r, 25));
-  const fullCall = calls.find((c) => c.name === "gravity_get_live_session");
-  if (!state.liveUi.fullConversation || !fullCall || fullCall.args.full_conversation !== true) {
-    throw new Error("toggle-live-full did not set fullConversation=true and pass full_conversation=true");
-  }
-  if (!collectText(rootNode).includes("Vue complète") || !collectText(rootNode).includes("Fenêtre courante")) {
-    throw new Error("Full conversation banner not rendered after toggle-live-full");
+  const freshEl = nodesById["g-live-fresh"];
+  if (!freshEl || freshEl.textContent.includes("Fraîcheur : ")) {
+    throw new Error("#g-live-fresh should not include 'Fraîcheur : ' prefix");
   }
 
-  // Changing g-live-session to archived collision session_key resets fullConversation=false and selects distinct option
+  // Changing g-live-session to archived collision session_key keeps fullConversation=true and selects distinct option
   calls.length = 0;
   const selNode = nodesById["g-live-session"];
   selNode.value = "2026-12-01_arch";
   (docListeners.change || []).forEach((fn) => fn({ target: selNode }));
   await new Promise((r) => setTimeout(r, 25));
   const chgCall = calls.find((c) => c.name === "gravity_get_live_session");
-  if (state.liveUi.fullConversation !== false || state.liveUi.selectedSessionId !== "2026-12-01_arch") {
-    throw new Error("g-live-session change did not reset fullConversation or set selectedSessionId");
+  if (state.liveUi.fullConversation !== true || state.liveUi.selectedSessionId !== "2026-12-01_arch") {
+    throw new Error("g-live-session change did not keep fullConversation=true or set selectedSessionId");
   }
-  if (!chgCall || chgCall.args.session_id !== "2026-12-01_arch" || chgCall.args.full_conversation !== false) {
-    throw new Error("g-live-session change did not fetch collision session_key with full_conversation=false");
+  if (!chgCall || chgCall.args.session_id !== "2026-12-01_arch" || chgCall.args.full_conversation !== true) {
+    throw new Error("g-live-session change did not fetch collision session_key with full_conversation=true");
   }
   const opts = findAll(nodesById["g-live-session"], (n) => n.tagName === "OPTION");
   if (opts.length !== 2 || opts[0].selected || !opts[1].selected || opts[1].value !== "2026-12-01_arch") {
     throw new Error("g-live-session did not select collision option distinctly");
   }
 
-  // live-reset-session and open-live-session both reset fullConversation=false
-  state.liveUi.fullConversation = true;
+  // live-reset-session and open-live-session both keep fullConversation=true
+  state.liveUi.fullConversation = false;
   CLICK_HANDLERS["live-reset-session"]();
   await new Promise((r) => setTimeout(r, 25));
-  if (state.liveUi.fullConversation !== false) throw new Error("live-reset-session did not reset fullConversation");
+  if (state.liveUi.fullConversation !== true) throw new Error("live-reset-session did not reset fullConversation=true");
 
-  state.liveUi.fullConversation = true;
+  state.liveUi.fullConversation = false;
   const openBtn = mkNode("button");
   openBtn.setAttribute("data-cid", "cid-open");
   CLICK_HANDLERS["open-live-session"](openBtn);
   await new Promise((r) => setTimeout(r, 25));
-  if (state.liveUi.fullConversation !== false || state.liveUi.selectedSessionId !== "cid-open") {
-    throw new Error("open-live-session did not reset fullConversation");
+  if (state.liveUi.fullConversation !== true || state.liveUi.selectedSessionId !== "cid-open") {
+    throw new Error("open-live-session did not reset fullConversation=true");
   }
 
   // Teardown timers cleanly

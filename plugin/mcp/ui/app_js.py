@@ -4,7 +4,7 @@ from __future__ import annotations
 
 APP_JS = r"""
 const PROTOCOL_VERSION="2026-01-26",LIVE_POLL_MS=2000,RPC_TIMEOUT_MS=15000;
-const state={hostCaps:{},hostCtx:{},layoutMode:"wide",overview:null,live:null,metrics:null,architect:null,moduleCache:{},moduleLoading:{},activeTab:"live",selectedWs:"",selectedAtelier:"",livePhaseFilter:"",liveSearchQ:"",liveUi:{paused:false,selectedSessionId:"",selectedAgentId:"",collapsedAgents:{},breakdownOpen:false,eventFilter:"",actionInFlight:false,lastUpdatedAt:"",fullConversation:false},metricsWorkspace:"",_metricsHydratedWs:"",metricsRepo:"all",metricsProject:"",metricsQ:"",metricsLimit:100,metricsAxis:"model",metricsSub:"overview",metricsSort:"date",metricsActionInFlight:false,metricsMenuOpen:false,metricsPurgeOpen:false,metricsPurgeScope:"",compareOpen:false,compareA:"",compareB:"",auditCompareOpen:false,auditCompareA:"",auditCompareB:"",architectSub:"projects",sessionTarget:"",sessionDetail:null,sessionDetailLoading:false,sessionDetailSub:"summary",sessionEditOpen:false,sessionDeleteConfirm:false,pendingDeleteTarget:"",auditTarget:"",auditData:null,auditLoading:false,_auditPushed:false,slideStack:[],slideOver:null,toast:null,loading:true,hasToolResult:false,inflight:{},reqSeq:{}};
+const state={hostCaps:{},hostCtx:{},layoutMode:"wide",overview:null,live:null,metrics:null,architect:null,moduleCache:{},moduleLoading:{},activeTab:"live",selectedWs:"",selectedAtelier:"",livePhaseFilter:"",liveSearchQ:"",liveUi:{paused:false,selectedSessionId:"",selectedAgentId:"",collapsedAgents:{},breakdownOpen:false,eventFilter:"",actionInFlight:false,lastUpdatedAt:"",fullConversation:true},metricsWorkspace:"",_metricsHydratedWs:"",metricsRepo:"all",metricsProject:"",metricsQ:"",metricsLimit:100,metricsAxis:"model",metricsSub:"overview",metricsSort:"date",metricsActionInFlight:false,metricsMenuOpen:false,metricsPurgeOpen:false,metricsPurgeScope:"",compareOpen:false,compareA:"",compareB:"",auditCompareOpen:false,auditCompareA:"",auditCompareB:"",architectSub:"projects",sessionTarget:"",sessionDetail:null,sessionDetailLoading:false,sessionDetailSub:"summary",sessionEditOpen:false,sessionDeleteConfirm:false,pendingDeleteTarget:"",auditTarget:"",auditData:null,auditLoading:false,_auditPushed:false,slideStack:[],slideOver:null,toast:null,loading:true,hasToolResult:false,inflight:{},reqSeq:{}};
 let rpcId=1,fallbackTimer=null,livePollTimer=null,freshnessTimer=null,metricsSearchTimer=null,globalSearchTimer=null,toastTimer=null,lastTabsKey="",resizeObs=null,colorMedia=null,colorMediaHandler=null,slideOverOpener=null,busyCount=0;
 const pendingRpc=new Map(),byId=(id)=>document.getElementById(id),attr=(n,k)=>(n&&n.getAttribute&&n.getAttribute(k))||"";
 const escCss=(v)=>(typeof CSS!=="undefined"&&typeof CSS.escape==="function")?CSS.escape(String(v)):String(v).replace(/["\\]/g,"\\$&");
@@ -29,7 +29,7 @@ state.inflight={};busyCount=0;
 }
 function syncBusyUi(){
 const busy=busyCount>0,rb=byId("g-refresh-btn"),main=byId("g-content");
-if(rb){rb.disabled=busy;rb.setAttribute("aria-busy",busy?"true":"false");rb.textContent=busy?"Chargement…":"Rafraîchir"}
+if(rb){rb.disabled=busy;rb.setAttribute("aria-busy",busy?"true":"false");rb.textContent=busy?"…":"↻"}
 if(main)main.setAttribute("aria-busy",busy?"true":"false");
 [["g-live-session","live"],["g-metrics-ws","metrics"],["g-metrics-project","metrics"],["g-arch-ws","architect"]].forEach(([id,ch])=>{const n=byId(id);if(n)n.setAttribute("aria-busy",state.inflight[ch]?"true":"false")});
 }
@@ -331,8 +331,10 @@ if(t.id==="overview"||t.kind==="core"){sys=t;return}
 nm.appendChild(mkTab(t,"tab-btn"));
 });
 if(sys)(nb||ns).appendChild(mkTab(Object.assign({},sys,{label:sys.label||"Système"}),"tab-btn tab-sys"));
-ns.appendChild(el("button","btn btn-sm","Rafraîchir",{id:"g-refresh-btn",type:"button","data-action":"refresh"}));
+ns.appendChild(el("button","btn btn-sm","↻",{id:"g-refresh-btn",type:"button","data-action":"refresh",title:"Rafraîchir l'onglet courant","aria-label":"Rafraîchir l'onglet courant"}));
 }
+const actTab=getActiveTabObj(),rBtn=byId("g-refresh-btn");
+if(rBtn){const hideRef=(actTab.kind==="live"||actTab.kind==="workflow");rBtn.style.display=hideRef?"none":"";rBtn.setAttribute("aria-hidden",hideRef?"true":"false")}
 const lv=state.live,lErr=(lv&&lv.available&&lv.summary)?(Number(lv.summary.error_count)||Number(lv.summary.error_agents)||0):0;
 const docSt=String(doc.status||"ok").toLowerCase(),sysTone=(docSt==="error"||Number(doc.invalid_count||0)>0)?"error":(docSt==="warn"?"warn":"ok");
 document.querySelectorAll('[data-action="select-tab"]').forEach((b)=>{
@@ -423,7 +425,7 @@ restoreFocusAndScroll(snap);
 function render(){const r=byId("root");if(!r)return;updateLayoutMode();ensureShell(r);renderHeader();renderToast();renderActiveView();renderSlideOver()}
 document.addEventListener("toggle",(ev)=>{if(ev&&ev.target&&ev.target.id==="g-live-breakdown")state.liveUi.breakdownOpen=Boolean(ev.target.open)},true);
 document.addEventListener("submit",(ev)=>{const f=ev.target;if(!f||f.id!=="g-session-edit-form")return;ev.preventDefault();const v=(id)=>{const n=byId(id);return n?n.value:""};dispatchMetricsCliAction({action:"update-meta",target:attr(f,"data-target")||state.sessionTarget,label:v("g-edit-label"),project:v("g-edit-project"),note:v("g-edit-note")})});
-const _resetLiveUi=(sid)=>{state.liveUi.selectedSessionId=sid||"";state.liveUi.selectedAgentId="";state.liveUi.collapsedAgents={};state.liveUi.fullConversation=false;state.livePhaseFilter=""};
+const _resetLiveUi=(sid)=>{state.liveUi.selectedSessionId=sid||"";state.liveUi.selectedAgentId="";state.liveUi.collapsedAgents={};state.liveUi.fullConversation=true;state.livePhaseFilter=""};
 const CLICK_HANDLERS={
 "select-tab":(t)=>{const nt=attr(t,"data-tab")||"live";if(nt!==state.activeTab||(nt!=="metrics"&&(state.slideOver||state.sessionTarget||state.auditTarget||state.metricsPurgeOpen)))_clearSel();state.activeTab=nt;ensureActiveTabLoaded(false);render()},
 "refresh":refreshCurrentTab,
@@ -442,8 +444,6 @@ const CLICK_HANDLERS={
 "toggle-live-tree":(t)=>{const aid=attr(t,"data-agent-id");if(aid){state.liveUi.collapsedAgents[aid]=!state.liveUi.collapsedAgents[aid];renderActiveView()}},
 "toggle-live-all":(t)=>{const ids=attr(t,"data-ids").split(",").filter(Boolean),anyCol=Object.values(state.liveUi.collapsedAgents||{}).some(Boolean);state.liveUi.collapsedAgents={};if(!anyCol)ids.forEach((id)=>{state.liveUi.collapsedAgents[id]=true});renderActiveView()},
 "filter-live-phase":(t)=>{const p=attr(t,"data-phase");state.livePhaseFilter=(state.livePhaseFilter===p?"":p);renderActiveView()},
-"live-metrics-action":(t)=>{const p={action:attr(t,"data-metrics-action")||"record",conversation_id:attr(t,"data-cid")},tg=attr(t,"data-target"),lbl=attr(t,"data-label"),sl=attr(t,"data-slug")||attr(t,"data-detail-slug");if(tg)p.target=tg;if(lbl)p.label=lbl;if(sl){p.slug=sl;p.detail_slug=sl}dispatchMetricsCliAction(p)},
-"toggle-live-full":()=>{state.liveUi.fullConversation=!state.liveUi.fullConversation;loadLiveSession(false)},
 "live-reset-session":()=>{_resetLiveUi("");loadLiveSession(false)},
 "open-live-session":(t)=>{const cid=attr(t,"data-cid")||attr(t,"data-target");if(!cid)return;_clearSel();_resetLiveUi(cid);state.activeTab=resolveInitialTab("live");render();loadLiveSession(false)},
 "metrics-load-more":()=>{state.metricsLimit=Math.min(500,(Number(state.metricsLimit)||100)+100);loadMetricsState(false,true)},
@@ -558,7 +558,7 @@ const res=await sendRequest("ui/initialize",{appInfo:{name:"gravity",version:ver
 state.hostCaps=(res&&res.hostCapabilities)||{};applyHostContext((res&&res.hostContext)||{});sendNotification("ui/notifications/initialized",{});
 if(!state.hasToolResult)fallbackTimer=setTimeout(()=>{if(!state.hasToolResult&&state.hostCaps.serverTools){const p=loadOverview(false);if(p&&p.then)p.then(()=>{if(!state.hasToolResult&&state.overview)ensureActiveTabLoaded(false)})}else if(!state.hasToolResult){state.loading=false;render()}},450);
 livePollTimer=setInterval(()=>{if(document.visibilityState==="visible"&&state.hostCaps.serverTools&&!state.inflight.live&&!state.liveUi.paused&&!isLiveArchived()&&getActiveTabObj().kind==="live")loadLiveSession(true)},LIVE_POLL_MS);
-freshnessTimer=setInterval(()=>{if(document.visibilityState!=="visible"||!document.querySelectorAll||typeof fmtRelativeTime!=="function")return;document.querySelectorAll("[data-freshness]").forEach((n)=>{n.textContent=attr(n,"data-archive")==="1"?"Archivée (pause)":(attr(n,"data-paused")==="1"?"En pause":("Fraîcheur : "+fmtRelativeTime(attr(n,"data-ts"))))})},1000);
+freshnessTimer=setInterval(()=>{if(document.visibilityState!=="visible"||!document.querySelectorAll||typeof fmtRelativeTime!=="function")return;document.querySelectorAll("[data-freshness]").forEach((n)=>{n.textContent=attr(n,"data-archive")==="1"?"Archivée (pause)":(attr(n,"data-paused")==="1"?"En pause":fmtRelativeTime(attr(n,"data-ts")))})},1000);
 }catch(err){state.loading=false;showToast("Initialisation pont MCP App échouée : "+err.message,true)}
 }
 initBridge();

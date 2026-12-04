@@ -199,14 +199,13 @@ if(!arch){container.appendChild(_emp("Chargement..."));return}
 (arch.warnings||[]).forEach((w)=>container.appendChild(renderNoticeWithCta(w,"warn",1)));
 if(!arch.available){const em=_sec();em.appendChild(renderEmptyState("Aucun atelier détecté.",[["Rafraîchir","refresh","btn-primary"],["Ouvrir l'Historique","open-history"]]));em.appendChild(el("div","notice info","/gravity-architect init|sync"));container.appendChild(em);return}
 const eco=arch.ecosystem||{},dlt=arch.delta||{},projs=arch.projects||[],specs=arch.specs||[],tasks=arch.tasks||[],auds=arch.audits||[],ws=arch.waves_summary||{};
-const alts=(eco.alerts||[]).concat(dlt.hygiene_alerts||[]),kp=_sec(),ks=el("div","kpi-strip");
+const kp=_sec(),ks=el("div","kpi-strip");
 const ecoC=makeKpiCard("ECOSYSTEM.md",eco.exists?fmtBytes(eco.size_bytes):"Absent",eco.budget_bytes?("budget "+fmtBytes(eco.budget_bytes)+(eco.over_budget?" [DÉPASSÉ]":"")):fmtDate(eco.updated_at),eco.over_budget?"warn":"");
 if(eco.exists&&Number(eco.budget_bytes)>0){const ep=Math.round((Number(eco.size_bytes||0)/Number(eco.budget_bytes))*100);ecoC.appendChild(_mkProg("ctx-track","ctx-fill "+(eco.over_budget?"crit":(ep>=85?"warn":"ok")),eco.size_bytes,eco.budget_bytes,"Budget ECOSYSTEM.md"))}
 ks.appendChild(ecoC);
 [["delta.md",dlt.editorial_status||"Absent",dlt.date?fmtDate(dlt.date):"—"],["Projets",fmtInt(projs.length)+" projet(s)",fmtInt(arch.watches_count||0)+" veille(s)"],["Vagues",fmtInt(ws.waves_count||0)+" vague(s)",fmtInt(tasks.length)+" task(s) · "+fmtInt(specs.length)+" spec(s)"],["Archivés",fmtInt((arch.archived_specs_count||0)+(arch.archived_tasks_count||0)),fmtInt(arch.archived_specs_count||0)+" specs · "+fmtInt(arch.archived_tasks_count||0)+" tasks"],["Audits Code",fmtInt(auds.length),"audits/code/"]].forEach(([l,v,s])=>ks.appendChild(makeKpiCard(l,v,s)));
 kp.appendChild(ks);
-const altCtas=[["Rafraîchir","refresh"]];if(eco.uri)altCtas.unshift(["ECOSYSTEM.md","open-file","",{"data-uri":eco.uri}]);
-alts.slice(0,6).forEach((a)=>kp.appendChild(renderNoticeWithCta(a,"warn",altCtas)));container.appendChild(kp);
+container.appendChild(kp);
 if(arch.truncated)container.appendChild(_nw("Borné à 450 Ko."));
 const sub=state.architectSub==="artifacts"?"waves":(state.architectSub||"projects"),sp=_sec(),sh=_ph(),st=el("div","subtabs");
 [["projects","Projets ("+projs.length+")"],["waves","Vagues & Tasks ("+tasks.length+")"],["specs","Specs ("+specs.length+")"],["audits","Audits Code ("+auds.length+")"]].forEach(([id,l])=>st.appendChild(_vb(l,"architect-sub",{"data-sub":id},sub===id?"active":"")));
