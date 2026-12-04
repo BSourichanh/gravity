@@ -236,7 +236,7 @@ def build_tool_definitions(valid_views: Sequence[str], app_uri: str) -> list[dic
                     },
                     "scope": {
                         "type": "string",
-                        "enum": ["all", "history", "pending", "ignored"],
+                        "enum": ["all", "history", "pending", "ignored", "workspace"],
                         "description": "Portée de purge pour action='purge'.",
                     },
                     "confirm": {

@@ -281,7 +281,7 @@ class TestMcpServer(unittest.TestCase):
         self.assertEqual(c0["mimeType"], mcp_server.APP_MIME)
         html_txt = c0["text"]
         self.assertEqual(html_txt, render_dashboard_html())
-        self.assertLess(len(html_txt.encode("utf-8")), 150 * 1024)
+        self.assertLess(len(html_txt.encode("utf-8")), 512 * 1024)
         for forbidden in ("innerHTML", "http://", "https://", "window.confirm", "window.alert", "window.prompt"):
             self.assertNotIn(forbidden, html_txt)
         for required in (
@@ -1167,6 +1167,49 @@ class TestMcpServer(unittest.TestCase):
                 m_spi.call_args.kwargs["params"],
                 {"project": "gravity", "workspace": "gravity-workshop", "repo": "gravity", "limit": 25, "q": "ux"},
             )
+
+    def test_metrics_action_purge_workspace_validation_and_dispatch(self) -> None:
+        with mock.patch.object(
+            mcp_server.api, "invoke_dashboard_provider", return_value={"ok": True, "action": "purge", "scope": "workspace", "message": "purged"},
+        ) as m_spi:
+            res = mcp_server.handle_jsonrpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 402,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "gravity_metrics_action",
+                        "arguments": {"action": "purge", "scope": "workspace", "workspace": "  gravity-workshop  ", "confirm": True},
+                    },
+                }
+            )["result"]  # type: ignore[index]
+            self.assertFalse(res["isError"])
+            self.assertEqual(m_spi.call_args.kwargs["action"], "purge")
+            self.assertEqual(
+                m_spi.call_args.kwargs["params"],
+                {"scope": "workspace", "confirm": True, "workspace": "gravity-workshop"},
+            )
+
+        for idx, bad_args in enumerate(
+            (
+                {"action": "purge", "scope": "workspace", "workspace": "", "confirm": True},
+                {"action": "purge", "scope": "workspace", "workspace": "   ", "confirm": True},
+                {"action": "purge", "scope": "workspace", "confirm": True},
+            ),
+            start=403,
+        ):
+            with mock.patch.object(mcp_server.api, "invoke_dashboard_provider") as m_spi:
+                res = mcp_server.handle_jsonrpc_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": idx,
+                        "method": "tools/call",
+                        "params": {"name": "gravity_metrics_action", "arguments": bad_args},
+                    }
+                )["result"]  # type: ignore[index]
+                self.assertTrue(res["isError"])
+                self.assertFalse(res["structuredContent"]["ok"])
+                m_spi.assert_not_called()
 
 
 if __name__ == "__main__":

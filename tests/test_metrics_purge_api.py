@@ -59,7 +59,7 @@ class TestPurgeApiAndSchema(unittest.TestCase):
     def test_run_metrics_cli_action_purge_validation_and_dispatch(self) -> None:
         self.assertIn("purge", api.ALLOWED_METRICS_ACTIONS)
         self.assertIn("reopen", api.ALLOWED_METRICS_ACTIONS)
-        self.assertEqual(api.ALLOWED_PURGE_SCOPES, ("all", "history", "pending", "ignored"))
+        self.assertEqual(api.ALLOWED_PURGE_SCOPES, ("all", "history", "pending", "ignored", "workspace"))
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _clean_env(), clear=True):
             g_home = Path(tmp) / "gravity-home"
@@ -106,7 +106,7 @@ class TestPurgeApiAndSchema(unittest.TestCase):
         props = tool["inputSchema"]["properties"]
         self.assertIn("purge", props["action"]["enum"])
         self.assertIn("reopen", props["action"]["enum"])
-        self.assertEqual(props["scope"]["enum"], ["all", "history", "pending", "ignored"])
+        self.assertEqual(props["scope"]["enum"], ["all", "history", "pending", "ignored", "workspace"])
         self.assertEqual(props["confirm"]["type"], "boolean")
         self.assertEqual(tool["_meta"]["ui"]["visibility"], ["app"])
 

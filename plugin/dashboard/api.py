@@ -28,6 +28,7 @@ ALLOWED_PURGE_SCOPES: tuple[str, ...] = (
     "history",
     "pending",
     "ignored",
+    "workspace",
 )
 _SAFE_TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$")
 
@@ -181,6 +182,12 @@ def run_metrics_cli_action(
             msg = "Purge action requires explicit confirm=True."
             return {"ok": False, "action": clean_action, "error": msg, "message": msg}
         params: dict[str, Any] = {"scope": clean_scope, "confirm": True}
+        if clean_scope == "workspace":
+            clean_ws = str(workspace or "").strip()
+            if not clean_ws:
+                msg = "Purge scope='workspace' requires a non-empty workspace."
+                return {"ok": False, "action": clean_action, "error": msg, "message": msg}
+            params["workspace"] = clean_ws
     else:
         clean_target = ""
         first_non_empty = ""
