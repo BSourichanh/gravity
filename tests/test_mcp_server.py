@@ -257,6 +257,11 @@ class TestMcpServer(unittest.TestCase):
 
         arch_tool = next(t for t in tools if t["name"] == "gravity_get_architect_state")
         self.assertIn("atelier", arch_tool["inputSchema"]["properties"])
+        metrics_tool = next(t for t in tools if t["name"] == "gravity_get_metrics_state")
+        m_props = metrics_tool["inputSchema"]["properties"]
+        self.assertEqual(m_props["project"]["type"], "string")
+        self.assertEqual(m_props["workspace"]["type"], "string")
+        self.assertEqual(m_props["repo"]["type"], "string")
         live_tool = next(t for t in tools if t["name"] == "gravity_get_live_session")
         self.assertEqual(live_tool["inputSchema"]["properties"]["full_conversation"]["type"], "boolean")
 
@@ -1141,6 +1146,27 @@ class TestMcpServer(unittest.TestCase):
             r_open = mcp_server.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 308, "method": "tools/call", "params": {"name": "open_gravity_dashboard", "arguments": {"view": "live"}}})["result"]  # type: ignore[index]
             self.assertFalse(r_open["isError"])
             self.assertEqual(r_open["structuredContent"]["workflow"]["stage"], "build")
+
+    def test_get_metrics_state_propagates_workspace_and_repo_filters(self) -> None:
+        with mock.patch.object(
+            mcp_server.api, "invoke_dashboard_provider", return_value={"available": True, "total_matching": 0, "records": [], "pending_sessions": [], "audits": []},
+        ) as m_spi:
+            res = mcp_server.handle_jsonrpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 401,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "gravity_get_metrics_state",
+                        "arguments": {"project": "gravity", "workspace": "gravity-workshop", "repo": "gravity", "limit": 25, "q": "ux"},
+                    },
+                }
+            )["result"]  # type: ignore[index]
+            self.assertFalse(res["isError"])
+            self.assertEqual(
+                m_spi.call_args.kwargs["params"],
+                {"project": "gravity", "workspace": "gravity-workshop", "repo": "gravity", "limit": 25, "q": "ux"},
+            )
 
 
 if __name__ == "__main__":

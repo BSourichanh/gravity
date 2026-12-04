@@ -338,6 +338,8 @@ def _handle_get_metrics_state(args: dict[str, Any], ctx: dict[str, Any]) -> dict
         limit=limit,
         q=str(args.get("q") or "").strip(),
         since_signature=str(args.get("since_signature") or "").strip(),
+        workspace=str(args.get("workspace") or "").strip(),
+        repo=str(args.get("repo") or "").strip(),
         gravity_home=ctx.get("gravity_home"),
         brain_dir=ctx.get("brain_dir"),
         metrics_home=ctx.get("metrics_home"),

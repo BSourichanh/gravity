@@ -5,6 +5,12 @@ Format basé sur *Keep a Changelog* et *Semantic Versioning*.
 
 ## [Unreleased]
 
+### Added
+- **[TASK-UX-34] `active_spans` multi-span & propagation filtres `workspace`/`repo` MCP (`SPEC-UX-12`, `AC-2`, `AC-3`) :**
+  - `plugin/dashboard/providers/live_phases.py` & `plugin/dashboard/providers/live_provider.py` *(`< 800` L)* : ajout de `compact_active_spans(intervals, *, origin_s, max_spans=24)` (paires relatives `[start_s, end_s]` clampées `>= 0.0`, triées, fusion des plus petits écarts au-delà de 24) et exposition de `"active_spans"` sur chaque agent dans `get_live_session_state`.
+  - `plugin/dashboard/api.py`, `plugin/mcp/server.py` & `plugin/mcp/tools_schema.py` : ajout et propagation des filtres optionnels `workspace` et `repo` sur `gravity_get_metrics_state` / `get_metrics_state` (`project` et `11` outils `EXPECTED_MCP_TOOLS` préservés).
+  - `tests/test_live_phases.py` & `tests/test_mcp_server.py` : couverture unitaire `compact_active_spans`, `active_spans` live et propagation `workspace`/`repo`.
+
 ### Changed
 - **[TASK-UX-11-W3B] UI Dashboard 100 % Efficacité Token & `Autocompacts` (`SPEC-UX-11`, `AC-1`, `AC-2`, `AC-5`) :**
   - `plugin/mcp/ui/charts_js.py` *(`< 600` L)* : support multi-badges (`badges` / `sub2`) dans `renderMetricKpiCard` et helpers partagés `_eff`, `_autoTone`, `_compBadges`, `_errLine`, `_ap`, `_lc`, `_cid` (`0` `innerHTML`, `0` `fmtUsd`).

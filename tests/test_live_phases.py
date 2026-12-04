@@ -716,6 +716,65 @@ else:
             self.assertEqual(by_id, {"conception": "active", "planification": "idle", "production": "active", "validation": "idle"})
             self.assertFalse(any(s in ("done", "pending") for s in by_id.values()))
 
+    def test_compact_active_spans_and_live_provider_active_spans(self) -> None:
+        self.assertEqual(live_phases.compact_active_spans([], origin_s=100.0), [])
+        self.assertEqual(live_phases.compact_active_spans([(100.0, 105.0)], origin_s=100.0, max_spans=0), [])
+        # Unsorted, overlapping, pre-origin clamp, completely-before-origin dropped
+        spans = live_phases.compact_active_spans(
+            [(110.24, 115.66), (80.0, 90.0), (95.0, 102.04), (101.0, 104.06)],
+            origin_s=100.0,
+        )
+        self.assertEqual(spans, [[0.0, 4.1], [10.2, 15.7]])
+
+        # Smallest gaps merged when count > max_spans (26 spans -> 24 spans)
+        many = [(100.0 + i * 10.0, 100.0 + i * 10.0 + 2.0) for i in range(26)]
+        # Make gap between 3 & 4 = 0.5s and gap between 12 & 13 = 1.0s (other gaps = 8.0s)
+        many[4] = (many[3][1] + 0.5, many[3][1] + 2.5)
+        many[13] = (many[12][1] + 1.0, many[12][1] + 3.0)
+        compacted = live_phases.compact_active_spans(many, origin_s=100.0)
+        self.assertEqual(len(compacted), 24)
+        self.assertEqual(compacted[3], [30.0, 34.5])
+        self.assertEqual(compacted[11], [120.0, 125.0])
+
+        # Direct _build_agent_entry falls back to agent t0
+        acc = live_provider._new_transcript_acc()
+        live_provider._apply_transcript_obj(acc, {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T10:00:00Z", "content": "go"}, "ag-1")
+        live_provider._apply_transcript_obj(acc, {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T10:00:12Z"}, "ag-1")
+        ag = live_provider._build_agent_entry(
+            agent_id="ag-1", cid="c-1", role="worker", type_name="worker", status="done",
+            acc=acc, model_hint="m", workspace="gravity", workspace_kind="code", task_title="",
+        )
+        self.assertEqual(ag["active_spans"], [[0.0, 12.0]])
+
+        # End-to-end get_live_session_state emits active_spans relative to session origin
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _clean_env(), clear=True):
+            tmp_path = Path(tmp)
+            brain, g_home, plugins_root = tmp_path / "brain", tmp_path / "gravity", tmp_path / "plugins"
+            (g_home / "metrics").mkdir(parents=True)
+            (g_home / "workflow").mkdir(parents=True)
+            _write_wf_spi_plugin(plugins_root)
+            r_cid = "eeeeeeee-1111-2222-3333-444444444444"
+            c_cid = "ffffffff-1111-2222-3333-444444444444"
+            _write_jsonl(brain / r_cid / ".system_generated" / "logs" / "transcript.jsonl", [
+                {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T10:00:00Z", "content": "/gravity-workflow build"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T10:00:10Z"},
+                {"step_index": 2, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T10:01:00Z", "content": "next"},
+                {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T10:01:20Z"},
+            ])
+            _write_jsonl(brain / c_cid / ".system_generated" / "logs" / "transcript.jsonl", [
+                {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-01T10:00:30Z", "content": "sub"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-01T10:00:45Z"},
+            ])
+            sub_dir = brain / r_cid / ".system_generated" / "subagents"
+            sub_dir.mkdir(parents=True)
+            (sub_dir / f"{c_cid}.json").write_text(json.dumps({"conversationId": c_cid, "state": "SUBAGENT_STATE_COMPLETED", "subagentDescriptor": {"typeName": "worker", "role": "Worker"}}), encoding="utf-8")
+            st = api.get_live_session_state(
+                session_id=r_cid, gravity_home=g_home, brain_dir=brain, metrics_home=g_home / "metrics", workflow_home=g_home / "workflow", plugin_roots=[plugins_root],
+            )
+            by_id = {a["id"]: a for a in st["agents"]}
+            self.assertEqual(by_id[f"root-{r_cid[:8]}"]["active_spans"], [[0.0, 10.0], [60.0, 80.0]])
+            self.assertEqual(by_id[f"sub-{c_cid[:8]}"]["active_spans"], [[30.0, 45.0]])
+
 
 if __name__ == "__main__":
     unittest.main()

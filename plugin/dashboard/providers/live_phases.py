@@ -657,9 +657,30 @@ def build_live_diaulos(
     }
 
 
+def compact_active_spans(
+    intervals: Sequence[tuple[float, float]],
+    *,
+    origin_s: float,
+    max_spans: int = 24,
+) -> list[list[float]]:
+    """Convert epoch intervals to sorted relative `[start_s, end_s]` pairs (`>= 0.0`), merging smallest gaps if `> max_spans`."""
+    if not intervals or max_spans <= 0:
+        return []
+    origin = float(origin_s)
+    spans: list[list[float]] = []
+    for s_ep, e_ep in merge_active_intervals((intervals,)):
+        rs, re_s = max(0.0, s_ep - origin), max(0.0, e_ep - origin)
+        if re_s > rs:
+            spans.append([rs, re_s])
+    while len(spans) > max_spans:
+        best_i = min(range(len(spans) - 1), key=lambda i: spans[i + 1][0] - spans[i][1])
+        spans[best_i : best_i + 2] = [[spans[best_i][0], max(spans[best_i][1], spans[best_i + 1][1])]]
+    return [[round(s, 1) + 0.0, round(e, 1) + 0.0] for s, e in spans]
+
+
 __all__ = [
     "COMPACT_CONTEXT_THRESHOLD", "CYCLE_PHASES", "MAX_PHASE_STEP_DELTA_S", "PHASE_IDS", "PHASE_INDEX", "SESSION_MODES",
     "append_active_interval", "apply_phase_buckets", "build_continuous_phases", "build_live_diaulos", "classify_tool_phase", "classify_user_input_phase",
-    "classify_write_phase", "intervals_duration_s", "is_active_step_gap", "merge_active_intervals",
+    "classify_write_phase", "compact_active_spans", "intervals_duration_s", "is_active_step_gap", "merge_active_intervals",
     "new_phase_metrics", "new_phase_signals", "normalize_phase_id", "normalize_session_mode", "resolve_session_mode", "update_diaulos_acc", "update_root_phase_acc",
 ]

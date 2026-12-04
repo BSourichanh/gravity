@@ -20,7 +20,7 @@ from _shared.transcript_reader import extract_shell_nonzero_code, is_worktree_pa
 from core.registry import resolve_gravity_home
 from dashboard.providers import enforce_payload_budget, normalize_plugin_roots, read_json_ro, short_digest, stat_token, truncate_preview, unchanged_response
 from dashboard.providers.live_phases import (
-    COMPACT_CONTEXT_THRESHOLD, MAX_PHASE_STEP_DELTA_S, append_active_interval, build_continuous_phases, build_live_diaulos, intervals_duration_s,
+    COMPACT_CONTEXT_THRESHOLD, MAX_PHASE_STEP_DELTA_S, append_active_interval, build_continuous_phases, build_live_diaulos, compact_active_spans, intervals_duration_s,
     is_active_step_gap, merge_active_intervals, new_phase_metrics, new_phase_signals, normalize_session_mode,
     resolve_session_mode, update_diaulos_acc, update_root_phase_acc,
 )
@@ -294,13 +294,13 @@ def _build_agent_entry(
     *, agent_id: str, cid: str, role: str, type_name: str, status: str, acc: dict[str, Any], model_hint: str,
     workspace: str, workspace_kind: str, task_title: str, parent_id: Optional[str] = None, parent_name: Optional[str] = None,
     depth: int = 0, source: str = "root", spawn_step: Optional[int] = None, clean_termination: bool = False,
-    children_count: int = 0, phase: Optional[str] = None,
+    children_count: int = 0, phase: Optional[str] = None, session_origin_s: Optional[float] = None,
 ) -> dict[str, Any]:
-    in_t, cache_t, out_t = acc["input_tokens"], acc["cache_read_tokens"], acc["output_tokens"]
+    in_t, cache_t, out_t, ivs = acc["input_tokens"], acc["cache_read_tokens"], acc["output_tokens"], acc.get("active_intervals") or ()
     prompt_t, t0, t1 = in_t + cache_t, parse_iso_ts(acc["first_ts"]), parse_iso_ts(acc["last_ts"])
     lifespan_s = round(max(0.0, (t1 - t0).total_seconds()), 1) if t0 and t1 else 0.0
-    active_s = round(intervals_duration_s(acc.get("active_intervals") or ()), 1)
-    idle_gap_s = round(max(0.0, lifespan_s - active_s), 1)
+    active_s = round(intervals_duration_s(ivs), 1)
+    origin_s = session_origin_s if session_origin_s is not None else (t0.timestamp() if t0 else (ivs[0][0] if ivs else 0.0))
     resolved_phase = normalize_phase_id(phase) or classify_agent_phase({"id": agent_id, "role": role, "type_name": type_name, "source": source, "depth": depth, "phase_signals": acc.get("phase_signals")}, default="conception" if depth == 0 else "production")
     return {
         "id": agent_id, "conversation_id": cid, "role": role, "type_name": type_name, "status": status, "phase": resolved_phase,
@@ -310,7 +310,7 @@ def _build_agent_entry(
         "context_tokens": acc["context_tokens"], "max_context_tokens": acc["max_context_tokens"], "input_tokens": in_t,
         "useful_tokens": in_t + out_t, "cache_read_tokens": cache_t, "thinking_est_tokens": acc["thinking_chars"] // 4,
         "cache_hit_pct": round((cache_t / prompt_t) * 100.0, 2) if prompt_t > 0 else 0.0, "llm_calls": acc["llm_calls"],
-        "tool_calls": acc["tool_calls"], "duration_s": active_s, "active_s": active_s, "lifespan_s": lifespan_s, "idle_gap_s": idle_gap_s,
+        "tool_calls": acc["tool_calls"], "duration_s": active_s, "active_s": active_s, "active_spans": compact_active_spans(ivs, origin_s=origin_s), "lifespan_s": lifespan_s, "idle_gap_s": round(max(0.0, lifespan_s - active_s), 1),
         "error_count": acc["error_count"], "error_steps": acc["error_count"], "started_at": acc["first_ts"], "last_ts": acc["last_ts"],
     }
 
@@ -725,16 +725,16 @@ def get_live_session_state(
     hidden_subagents_count = count_hidden_window_children(b_dir, sel_cid, window_start_step=window_start_step, window_started_at=tree_started_at, root_first_ts=root_acc["first_ts"], read_json_fn=_read_json_cached, collect_wf_file_fn=wf_file_fn, first_ts_fn=first_ts_fn, collect_transcript_wf_fn=_collect_wf_children_from_transcript) if is_windowed else 0
     r_ws, r_kind = _resolve_agent_workspace(root_acc, uris=[], meta_cwd=root_cwd, root_ws=root_ws, root_parent=root_parent)
     is_arch = bool(selected.get("archived"))
-    agent_interval_lists: list[Sequence[tuple[float, float]]] = []
+    agent_ivs: list[tuple[dict[str, Any], Sequence[tuple[float, float]]]] = []
     agent_diaulos_accs: list[dict[str, Any]] = []
 
     def _build_entry_collect(**kw: Any) -> dict[str, Any]:
-        acc_arg = kw.get("acc")
+        acc_arg, entry = kw.get("acc"), _build_agent_entry(**kw)
         if isinstance(acc_arg, dict):
-            if acc_arg.get("active_intervals"):
-                agent_interval_lists.append(acc_arg["active_intervals"])
             agent_diaulos_accs.append(acc_arg)
-        return _build_agent_entry(**kw)
+            if ivs := acc_arg.get("active_intervals"):
+                agent_ivs.append((entry, ivs))
+        return entry
 
     agents, all_events = discover_live_tree(
         b_dir, sel_cid, root_aid=root_aid, root_role="Coordinator" if coord_member else "Session racine",
@@ -762,7 +762,9 @@ def get_live_session_state(
     session_last_ts = max(last_ts_list, key=lambda s: (parse_iso_ts(s) or datetime.min.replace(tzinfo=timezone.utc), s)) if last_ts_list else root_acc["last_ts"]
     st_dt, en_dt = parse_iso_ts(session_started_at), parse_iso_ts(session_last_ts)
     wall_clock_s = round(max(0.0, (en_dt - st_dt).total_seconds()), 1) if st_dt and en_dt else 0.0
-    session_active_s = round(intervals_duration_s(merge_active_intervals(agent_interval_lists)), 1)
+    session_active_s = round(intervals_duration_s(merge_active_intervals([ivs for _, ivs in agent_ivs])), 1)
+    for ag_e, ivs in (agent_ivs if st_dt is not None else ()):
+        ag_e["active_spans"] = compact_active_spans(ivs, origin_s=st_dt.timestamp())
     sum_agent_active_s = round(sum(float(a.get("active_s") or 0.0) for a in agents), 1)
     sel_updated_at = str((sel_cap or {}).get("updated_at") or ("" if isolate_reused else (sel_rec.get("archived_at") or sel_rec.get("ended_at"))) or sel_meta.get("updated_at") or session_last_ts or "")
     session_ws_kind = _classify_workspace_kind(root_ws, root_cwd, root_ws=root_ws) if (root_cwd or (root_ws and root_ws != "workspace")) else r_kind

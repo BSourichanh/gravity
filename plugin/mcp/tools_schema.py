@@ -140,7 +140,15 @@ def build_tool_definitions(valid_views: Sequence[str], app_uri: str) -> list[dic
                 "properties": {
                     "project": {
                         "type": "string",
-                        "description": "Filtre projet optionnel.",
+                        "description": "Filtre projet optionnel (rétrocompatibilité).",
+                    },
+                    "workspace": {
+                        "type": "string",
+                        "description": "Filtre workspace/atelier optionnel.",
+                    },
+                    "repo": {
+                        "type": "string",
+                        "description": "Filtre dépôt Git optionnel.",
                     },
                     "limit": {
                         "type": "integer",
